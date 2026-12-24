@@ -23,12 +23,11 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.webkit.WebSettingsCompat
-import androidx.webkit.WebViewFeature
 
 class MainActivity : AppCompatActivity() {
 
@@ -79,12 +78,6 @@ class MainActivity : AppCompatActivity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             userAgentString = "$userAgentString RustRecipesAndroid/${BuildConfig.VERSION_NAME}"
         }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
-            WebSettingsCompat.setWebAuthenticationSupport(
-                webView.settings,
-                WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_APP
-            )
-        }
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(webView, true)
@@ -105,7 +98,12 @@ class MainActivity : AppCompatActivity() {
                 val url = request.url ?: return false
                 val scheme = url.scheme ?: return false
                 if (scheme == "http" || scheme == "https") {
-                    // Keep navigation inside WebView so OIDC/Pocket ID flows work seamlessly
+                    val path = url.path ?: ""
+                    if (path.endsWith("/login/oidc") || path.endsWith("/login/google")) {
+                        val mobileUri = url.buildUpon().appendQueryParameter("mobile", "1").build()
+                        CustomTabsIntent.Builder().build().launchUrl(this@MainActivity, mobileUri)
+                        return true
+                    }
                     return false
                 }
                 return try {
@@ -138,7 +136,9 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val savedUrl = prefs.getString(KEY_SERVER_URL, null) ?: return
-        handleShareIntent(savedUrl, intent)
+        if (!handleAuthCallbackIntent(savedUrl, intent)) {
+            handleShareIntent(savedUrl, intent)
+        }
     }
 
     override fun onDestroy() {
@@ -148,9 +148,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadInitialUrl(serverUrl: String, intent: Intent?) {
-        if (!handleShareIntent(serverUrl, intent)) {
+        if (!handleAuthCallbackIntent(serverUrl, intent) && !handleShareIntent(serverUrl, intent)) {
             webView.loadUrl(serverUrl)
         }
+    }
+
+    private fun handleAuthCallbackIntent(serverUrl: String, intent: Intent?): Boolean {
+        val data = intent?.data ?: return false
+        if (data.scheme != "rustrecipes" || data.host != "auth") return false
+        val setCookie = data.getQueryParameter("set_cookie") ?: return false
+        if (setCookie.isNotBlank()) {
+            val cm = CookieManager.getInstance()
+            cm.setCookie(serverUrl, setCookie)
+            cm.flush()
+            webView.loadUrl(serverUrl)
+            return true
+        }
+        return false
     }
 
     private fun handleShareIntent(serverUrl: String, intent: Intent?): Boolean {
