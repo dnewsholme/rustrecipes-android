@@ -42,4 +42,23 @@ object ServerUrlValidator {
             else -> ShareKind.UNKNOWN
         }
     }
+
+    /**
+     * Returns true if targetUrl shares the same host as serverUrl (case-insensitive),
+     * so third-party links (recipe blogs, YouTube, docs) can open in a Chrome Custom Tab.
+     */
+    fun isSameHost(serverUrl: String, targetUrl: String): Boolean {
+        val serverHost = extractHost(serverUrl) ?: return false
+        val targetHost = extractHost(targetUrl) ?: return false
+        return serverHost.equals(targetHost, ignoreCase = true)
+    }
+
+    private fun extractHost(url: String): String? {
+        return try {
+            val uri = java.net.URI(url.trim())
+            uri.host?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
 }

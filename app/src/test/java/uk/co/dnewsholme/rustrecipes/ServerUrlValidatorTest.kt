@@ -64,4 +64,30 @@ class ServerUrlValidatorTest {
         assertEquals(ServerUrlValidator.ShareKind.IMAGE, ServerUrlValidator.classifyShareMime("image/jpeg"))
         assertEquals(ServerUrlValidator.ShareKind.UNKNOWN, ServerUrlValidator.classifyShareMime("application/pdf"))
     }
+
+    @Test
+    fun isSameHost_distinguishesInternalAndExternalUrls() {
+        assertEquals(
+            true,
+            ServerUrlValidator.isSameHost(
+                "https://recipes.example.com/app",
+                "https://recipes.example.com/combustion"
+            )
+        )
+        assertEquals(
+            true,
+            ServerUrlValidator.isSameHost(
+                "https://recipes.example.com",
+                "HTTPS://RECIPES.EXAMPLE.COM/settings"
+            )
+        )
+        assertEquals(
+            false,
+            ServerUrlValidator.isSameHost(
+                "https://recipes.example.com",
+                "https://www.youtube.com/watch?v=123"
+            )
+        )
+        assertEquals(false, ServerUrlValidator.isSameHost("https://recipes.example.com", "not a url"))
+    }
 }

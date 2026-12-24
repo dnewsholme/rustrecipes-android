@@ -16,36 +16,73 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
 import android.util.Base64
+import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private lateinit var errorOverlay: LinearLayout
+    private lateinit var errorDetailText: TextView
     private lateinit var bleBridge: NativeBleBridge
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
     private var volumeNavEnabled = false
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingCameraUri: Uri? = null
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = filePathCallback ?: return@registerForActivityResult
+        filePathCallback = null
+        if (result.resultCode != RESULT_OK) {
+            callback.onReceiveValue(null)
+            pendingCameraUri = null
+            return@registerForActivityResult
+        }
+        val data = result.data
+        val uris: Array<Uri>? = when {
+            data?.clipData != null && data.clipData!!.itemCount > 0 -> {
+                Array(data.clipData!!.itemCount) { idx -> data.clipData!!.getItemAt(idx).uri }
+            }
+            data?.data != null -> arrayOf(data.data!!)
+            pendingCameraUri != null -> arrayOf(pendingCameraUri!!)
+            else -> null
+        }
+        pendingCameraUri = null
+        callback.onReceiveValue(uris)
+    }
 
     private val cookActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -73,6 +110,8 @@ class MainActivity : AppCompatActivity() {
             )
         }
         root.addView(webView)
+        errorOverlay = buildErrorOverlay()
+        root.addView(errorOverlay)
         setContentView(root)
 
         // Android 15/16+ enforces edge-to-edge: pad WebView away from status bar, nav bar, cutout & keyboard
@@ -124,8 +163,81 @@ class MainActivity : AppCompatActivity() {
         )
         webView.addJavascriptInterface(bleBridge, "RustRecipesNativeBle")
 
-        webView.webChromeClient = WebChromeClient()
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                params: FileChooserParams?
+            ): Boolean {
+                filePathCallback?.onReceiveValue(null)
+                filePathCallback = callback
+                pendingCameraUri = null
+
+                val isCapture = params?.isCaptureEnabled == true
+                if (isCapture) {
+                    val cameraDir = File(cacheDir, "camera").apply { mkdirs() }
+                    val photoFile = File.createTempFile("capture_", ".jpg", cameraDir)
+                    val uri = FileProvider.getUriForFile(
+                        this@MainActivity,
+                        "${packageName}.fileprovider",
+                        photoFile
+                    )
+                    pendingCameraUri = uri
+                    val camIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                        putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    }
+                    return try {
+                        fileChooserLauncher.launch(camIntent)
+                        true
+                    } catch (_: Exception) {
+                        pendingCameraUri = null
+                        filePathCallback?.onReceiveValue(null)
+                        filePathCallback = null
+                        false
+                    }
+                }
+
+                val intent = try {
+                    params?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }
+                } catch (_: Exception) {
+                    filePathCallback?.onReceiveValue(null)
+                    filePathCallback = null
+                    return false
+                }
+                return try {
+                    fileChooserLauncher.launch(intent)
+                    true
+                } catch (_: Exception) {
+                    filePathCallback?.onReceiveValue(null)
+                    filePathCallback = null
+                    false
+                }
+            }
+        }
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (errorOverlay.visibility == View.VISIBLE && url != null && !url.startsWith("data:")) {
+                    errorOverlay.visibility = View.GONE
+                }
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    val desc = error?.description?.toString().orEmpty()
+                    showErrorOverlay(desc.ifBlank { "Unable to reach server." })
+                }
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url ?: return false
                 val scheme = url.scheme ?: return false
@@ -134,6 +246,11 @@ class MainActivity : AppCompatActivity() {
                     if (path.endsWith("/login/oidc") || path.endsWith("/login/google")) {
                         val mobileUri = url.buildUpon().appendQueryParameter("mobile", "1").build()
                         CustomTabsIntent.Builder().build().launchUrl(this@MainActivity, mobileUri)
+                        return true
+                    }
+                    val savedUrl = prefs.getString(KEY_SERVER_URL, null)
+                    if (!savedUrl.isNullOrBlank() && !ServerUrlValidator.isSameHost(savedUrl, url.toString())) {
+                        CustomTabsIntent.Builder().build().launchUrl(this@MainActivity, url)
                         return true
                     }
                     return false
@@ -202,6 +319,58 @@ class MainActivity : AppCompatActivity() {
             )
         } catch (_: Exception) {
         }
+    }
+
+    private fun buildErrorOverlay(): LinearLayout {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#0F1115"))
+            setPadding(64, 64, 64, 64)
+            visibility = View.GONE
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val title = TextView(this).apply {
+            text = "Can't reach your server"
+            textSize = 20f
+            setTextColor(Color.parseColor("#F3F4F6"))
+            gravity = Gravity.CENTER
+        }
+        errorDetailText = TextView(this).apply {
+            text = "Check your connection or server URL and try again."
+            textSize = 14f
+            setTextColor(Color.parseColor("#9CA3AF"))
+            gravity = Gravity.CENTER
+            setPadding(0, 16, 0, 36)
+        }
+        val retryBtn = Button(this).apply {
+            text = "Retry"
+            setOnClickListener {
+                errorOverlay.visibility = View.GONE
+                val savedUrl = prefs.getString(KEY_SERVER_URL, null)
+                if (!savedUrl.isNullOrBlank()) webView.loadUrl(savedUrl)
+                else webView.reload()
+            }
+        }
+        val changeUrlBtn = Button(this).apply {
+            text = "Change Server URL"
+            setOnClickListener {
+                showServerUrlDialog(canCancel = true)
+            }
+        }
+        layout.addView(title)
+        layout.addView(errorDetailText)
+        layout.addView(retryBtn)
+        layout.addView(changeUrlBtn)
+        return layout
+    }
+
+    private fun showErrorOverlay(detail: String) {
+        errorDetailText.text = detail
+        errorOverlay.visibility = View.VISIBLE
     }
 
     override fun onDestroy() {
