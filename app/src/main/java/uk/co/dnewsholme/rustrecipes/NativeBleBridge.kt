@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
 import android.util.Base64
+import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import org.json.JSONArray
@@ -128,20 +129,24 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun scheduleTimer(timerId: String, label: String, durationSeconds: Long) {
+        android.util.Log.i("RustRecipesTimer", "bridge scheduleTimer id=$timerId secs=$durationSeconds")
         mainHandler.post {
             try {
                 TimerAlarmScheduler.schedule(context, timerId, label, durationSeconds)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                android.util.Log.e("RustRecipesTimer", "scheduleTimer failed", e)
             }
         }
     }
 
     @JavascriptInterface
     fun cancelTimer(timerId: String) {
+        android.util.Log.i("RustRecipesTimer", "bridge cancelTimer id=$timerId")
         mainHandler.post {
             try {
                 TimerAlarmScheduler.cancel(context, timerId)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                android.util.Log.e("RustRecipesTimer", "cancelTimer failed", e)
             }
         }
     }

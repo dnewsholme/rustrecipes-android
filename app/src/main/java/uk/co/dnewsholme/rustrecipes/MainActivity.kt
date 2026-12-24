@@ -25,6 +25,7 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
 import android.util.Base64
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -513,6 +514,7 @@ class MainActivity : AppCompatActivity() {
         val data = intent?.data ?: return false
         if (data.scheme != "rustrecipes" || data.host != "auth") return false
         val setCookie = data.getQueryParameter("set_cookie") ?: return false
+        Log.i("RustRecipesAuth", "callback received serverUrl=$serverUrl len=${setCookie.length} startsAdmin=${setCookie.startsWith("admin_session=")}")
         if (setCookie.isNotBlank()) {
             val cm = CookieManager.getInstance()
             val origin = try {
@@ -522,13 +524,19 @@ class MainActivity : AppCompatActivity() {
                 serverUrl
             }
             cm.setCookie(serverUrl, setCookie) { ok ->
+                Log.i("RustRecipesAuth", "setCookie(serverUrl) ok=$ok")
                 if (!ok && origin != serverUrl) {
-                    cm.setCookie(origin, setCookie) {
+                    cm.setCookie(origin, setCookie) { okOrigin ->
+                        Log.i("RustRecipesAuth", "setCookie(origin) ok=$okOrigin")
                         cm.flush()
+                        val hasSession = cm.getCookie(serverUrl)?.contains("admin_session=") == true
+                        Log.i("RustRecipesAuth", "after flush hasAdminSession=$hasSession")
                         runOnUiThread { webView.loadUrl(serverUrl) }
                     }
                 } else {
                     cm.flush()
+                    val hasSession = cm.getCookie(serverUrl)?.contains("admin_session=") == true
+                    Log.i("RustRecipesAuth", "after flush hasAdminSession=$hasSession")
                     runOnUiThread { webView.loadUrl(serverUrl) }
                 }
             }

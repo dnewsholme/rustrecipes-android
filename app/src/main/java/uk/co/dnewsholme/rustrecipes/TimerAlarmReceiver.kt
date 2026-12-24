@@ -167,5 +167,6 @@ object TimerAlarmScheduler {
             .addAction(Notification.Action.Builder(null, "Cancel", cancelIntent).build())
 
         nm.notify(notifId, builder.build())
+        android.util.Log.i("RustRecipesTimer", "posted countdown notifId=$notifId channel=$CHANNEL_ID")
     }
 }
