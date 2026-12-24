@@ -126,12 +126,22 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun scheduleTimer(timerId: String, label: String, durationSeconds: Long) {
-        TimerAlarmScheduler.schedule(context, timerId, label, durationSeconds)
+        mainHandler.post {
+            try {
+                TimerAlarmScheduler.schedule(context, timerId, label, durationSeconds)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     @JavascriptInterface
     fun cancelTimer(timerId: String) {
-        TimerAlarmScheduler.cancel(context, timerId)
+        mainHandler.post {
+            try {
+                TimerAlarmScheduler.cancel(context, timerId)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     @JavascriptInterface

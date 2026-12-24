@@ -39,7 +39,8 @@ class TimerAlarmReceiver : BroadcastReceiver() {
 }
 
 object TimerAlarmScheduler {
-    private const val CHANNEL_ID = "rustrecipes_timers"
+    // Use v2 channel ID with IMPORTANCE_DEFAULT (silent) so countdown timers show in status bar & lock screen
+    private const val CHANNEL_ID = "rustrecipes_timers_v2"
 
     private fun ensureChannel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
@@ -48,9 +49,11 @@ object TimerAlarmScheduler {
                 NotificationChannel(
                     CHANNEL_ID,
                     "Cooking Timers",
-                    NotificationManager.IMPORTANCE_LOW
+                    NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
                     description = "Ongoing countdown notifications for active cooking timers"
+                    setSound(null, null)
+                    enableVibration(false)
                     setShowBadge(true)
                 }
             )
@@ -156,6 +159,7 @@ object TimerAlarmScheduler {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_PROGRESS)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setWhen(triggerAtMs)
             .setShowWhen(true)
             .setUsesChronometer(true)
