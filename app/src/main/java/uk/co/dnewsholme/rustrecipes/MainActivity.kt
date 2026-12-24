@@ -175,6 +175,10 @@ class MainActivity : AppCompatActivity() {
             WindowInsetsCompat.CONSUMED
         }
 
+        if (prefs.getInt(KEY_LAST_VERSION_CODE, 0) != BuildConfig.VERSION_CODE) {
+            webView.clearCache(true)
+            prefs.edit().putInt(KEY_LAST_VERSION_CODE, BuildConfig.VERSION_CODE).apply()
+        }
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -513,8 +517,16 @@ class MainActivity : AppCompatActivity() {
     private fun handleAuthCallbackIntent(serverUrl: String, intent: Intent?): Boolean {
         val data = intent?.data ?: return false
         if (data.scheme != "rustrecipes" || data.host != "auth") return false
+        val code = data.getQueryParameter("code")
+        if (!code.isNullOrBlank()) {
+            Log.i("RustRecipesAuth", "callback received one-time code, exchanging via HTTP")
+            val exchangeUrl = ServerUrlValidator.buildRouteUrl(serverUrl, "/login/mobile-exchange?code=${Uri.encode(code)}")
+                ?: return false
+            webView.loadUrl(exchangeUrl)
+            return true
+        }
         val setCookie = data.getQueryParameter("set_cookie") ?: return false
-        Log.i("RustRecipesAuth", "callback received serverUrl=$serverUrl len=${setCookie.length} startsAdmin=${setCookie.startsWith("admin_session=")}")
+        Log.i("RustRecipesAuth", "callback received legacy set_cookie len=${setCookie.length}")
         if (setCookie.isNotBlank()) {
             val cm = CookieManager.getInstance()
             val origin = try {
@@ -524,19 +536,13 @@ class MainActivity : AppCompatActivity() {
                 serverUrl
             }
             cm.setCookie(serverUrl, setCookie) { ok ->
-                Log.i("RustRecipesAuth", "setCookie(serverUrl) ok=$ok")
                 if (!ok && origin != serverUrl) {
-                    cm.setCookie(origin, setCookie) { okOrigin ->
-                        Log.i("RustRecipesAuth", "setCookie(origin) ok=$okOrigin")
+                    cm.setCookie(origin, setCookie) {
                         cm.flush()
-                        val hasSession = cm.getCookie(serverUrl)?.contains("admin_session=") == true
-                        Log.i("RustRecipesAuth", "after flush hasAdminSession=$hasSession")
                         runOnUiThread { webView.loadUrl(serverUrl) }
                     }
                 } else {
                     cm.flush()
-                    val hasSession = cm.getCookie(serverUrl)?.contains("admin_session=") == true
-                    Log.i("RustRecipesAuth", "after flush hasAdminSession=$hasSession")
                     runOnUiThread { webView.loadUrl(serverUrl) }
                 }
             }
@@ -789,5 +795,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_BIOMETRIC_SAVED_COOKIE = "biometric_saved_cookie"
         private const val KEY_BIOMETRIC_TOKEN = "biometric_api_token"
         private const val KEY_BIOMETRIC_TOKEN_ID = "biometric_api_token_id"
+        private const val KEY_LAST_VERSION_CODE = "last_version_code"
     }
 }
