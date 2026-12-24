@@ -209,11 +209,11 @@ jobs:
             /src || true
           if [ -f semgrep.sarif ]; then
             python3 - semgrep.sarif >> "$GITHUB_STEP_SUMMARY" <<'PYEOF'
-            import sys, json
-            data = json.load(open(sys.argv[1]))
-            results = sum(len(r.get("results", [])) for r in data.get("runs", []))
-            print(f"### Semgrep SAST Summary\n\n- Total findings: **{results}**")
-            PYEOF
+          import sys, json
+          data = json.load(open(sys.argv[1]))
+          results = sum(len(r.get("results", [])) for r in data.get("runs", []))
+          print(f"### Semgrep SAST Summary\n\n- Total findings: **{results}**")
+          PYEOF
           fi
 
       - name: Upload Semgrep SARIF artifact
