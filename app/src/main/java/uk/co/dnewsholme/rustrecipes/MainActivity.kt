@@ -129,14 +129,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleShareIntent(serverUrl: String, intent: Intent?): Boolean {
         if (intent?.action != Intent.ACTION_SEND) return false
-        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-        if (!sharedText.isNullOrBlank()) {
-            val target = serverUrl.trimEnd('/') +
-                "/?share_url=" + Uri.encode(sharedText)
-            webView.loadUrl(target)
-            return true
-        }
-        return false
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return false
+        val target = ServerUrlValidator.buildShareTargetUrl(serverUrl, sharedText) ?: return false
+        webView.loadUrl(target)
+        return true
     }
 
     private fun showServerUrlDialog(canCancel: Boolean) {
@@ -155,10 +151,10 @@ class MainActivity : AppCompatActivity() {
             .setView(container)
             .setCancelable(canCancel)
             .setPositiveButton("Connect") { _, _ ->
-                val raw = input.text.toString().trim().trimEnd('/')
-                if (raw.startsWith("https://")) {
-                    prefs.edit().putString(KEY_SERVER_URL, raw).apply()
-                    webView.loadUrl(raw)
+                val normalized = ServerUrlValidator.normalizeHttpsUrl(input.text.toString())
+                if (normalized != null) {
+                    prefs.edit().putString(KEY_SERVER_URL, normalized).apply()
+                    webView.loadUrl(normalized)
                 } else {
                     Toast.makeText(this, "Please enter a valid https:// URL", Toast.LENGTH_LONG).show()
                     showServerUrlDialog(canCancel)

@@ -106,28 +106,19 @@ class CookTrackingService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val coreStr = if (!coreC.isNaN()) String.format("%.1f°C", coreC) else "—"
-        val targetStr = if (!targetC.isNaN()) String.format("%.0f°C", targetC) else ""
-        val etaStr = if (etaSeconds > 0) formatEta(etaSeconds) else ""
-        val shortChip = buildString {
-            if (!coreC.isNaN()) append(String.format("%.0f°", coreC))
-            if (etaStr.isNotEmpty()) {
-                if (isNotEmpty()) append(" · ")
-                append(etaStr)
-            }
-            if (isEmpty()) append("Live")
-        }
-
-        val detailParts = mutableListOf<String>()
-        detailParts.add(stage)
-        detailParts.add("Core $coreStr" + if (targetStr.isNotEmpty()) " → $targetStr" else "")
-        if (!surfaceC.isNaN()) detailParts.add(String.format("Surf %.1f°C", surfaceC))
-        if (!ambientC.isNaN()) detailParts.add(String.format("Amb %.0f°C", ambientC))
-        if (etaStr.isNotEmpty()) detailParts.add("ETA $etaStr")
-        val contentText = detailParts.joinToString(" · ")
+        val etaSecondsVal = etaSeconds
+        val shortChip = CookNotificationFormatter.formatShortChip(coreC, etaSecondsVal)
+        val contentText = CookNotificationFormatter.formatDetailText(
+            coreC = coreC,
+            surfaceC = surfaceC,
+            ambientC = ambientC,
+            targetC = targetC,
+            etaSeconds = etaSecondsVal,
+            stage = stage
+        )
 
         val progressMax = 100
-        val progressVal = computeProgress(coreC, startC, targetC)
+        val progressVal = CookNotificationFormatter.computeProgress(coreC, startC, targetC)
 
         val stopIntent = PendingIntent.getService(
             this,
@@ -168,18 +159,6 @@ class CookTrackingService : Service() {
         }
 
         return builder.build()
-    }
-
-    private fun computeProgress(coreC: Double, startC: Double, targetC: Double): Int {
-        if (coreC.isNaN() || targetC.isNaN()) return 0
-        val base = if (!startC.isNaN() && startC < targetC) startC else 20.0
-        val span = (targetC - base).coerceAtLeast(1.0)
-        return (((coreC - base) / span) * 100.0).toInt().coerceIn(0, 100)
-    }
-
-    private fun formatEta(seconds: Int): String {
-        val m = (seconds + 30) / 60
-        return if (m >= 60) "${m / 60}h${m % 60}m" else "${m}m"
     }
 
     companion object {

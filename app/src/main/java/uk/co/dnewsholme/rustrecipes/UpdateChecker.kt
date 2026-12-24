@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.core.content.FileProvider
-import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -40,27 +39,14 @@ object UpdateChecker {
                 }
                 if (conn.responseCode !in 200..299) return@thread
                 val body = conn.inputStream.bufferedReader().readText()
-                val json = JSONObject(body)
-                val tag = json.optString("tag_name").removePrefix("v")
-                val assets = json.optJSONArray("assets") ?: return@thread
-                var apkUrl: String? = null
-                for (i in 0 until assets.length()) {
-                    val asset = assets.optJSONObject(i) ?: continue
-                    val name = asset.optString("name")
-                    if (name.endsWith(".apk")) {
-                        apkUrl = asset.optString("browser_download_url")
-                        break
-                    }
-                }
-                if (apkUrl.isNullOrBlank()) return@thread
-
-                val isNewer = isRemoteNewer(tag, BuildConfig.VERSION_NAME)
+                val release = UpdateVersionComparator.parseLatestRelease(body) ?: return@thread
+                val isNewer = UpdateVersionComparator.isRemoteNewer(release.version, BuildConfig.VERSION_NAME)
                 Handler(Looper.getMainLooper()).post {
                     if (isNewer) {
                         AlertDialog.Builder(context)
-                            .setTitle("Update available (v$tag)")
+                            .setTitle("Update available (v${release.version})")
                             .setMessage("A newer RustRecipes Android APK is available. Download and install now?")
-                            .setPositiveButton("Update") { _, _ -> downloadAndInstall(context, apkUrl) }
+                            .setPositiveButton("Update") { _, _ -> downloadAndInstall(context, release.apkUrl) }
                             .setNegativeButton("Later", null)
                             .show()
                     } else if (!silentIfUpToDate) {
@@ -75,18 +61,6 @@ object UpdateChecker {
                 }
             }
         }
-    }
-
-    private fun isRemoteNewer(remote: String, local: String): Boolean {
-        val r = remote.split(".", "-").mapNotNull { it.toIntOrNull() }
-        val l = local.split(".", "-").mapNotNull { it.toIntOrNull() }
-        val maxLen = maxOf(r.size, l.size)
-        for (i in 0 until maxLen) {
-            val rv = r.getOrElse(i) { 0 }
-            val lv = l.getOrElse(i) { 0 }
-            if (rv != lv) return rv > lv
-        }
-        return false
     }
 
     private fun downloadAndInstall(context: Context, url: String) {
