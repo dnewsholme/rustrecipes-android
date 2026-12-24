@@ -99,6 +99,10 @@
                 android:resource="@xml/cook_widget_info" />
         </receiver>
 
+        <receiver
+            android:name=".TimerAlarmReceiver"
+            android:exported="false" />
+
         <service
             android:name=".CookTrackingService"
             android:exported="false"

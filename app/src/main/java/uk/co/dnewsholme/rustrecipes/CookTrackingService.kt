@@ -10,9 +10,12 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.media.AudioAttributes
+import android.media.Ringtone
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.content.ContextCompat
 
 /**
@@ -23,9 +26,20 @@ import androidx.core.content.ContextCompat
  */
 class CookTrackingService : Service() {
 
+    private var alarmRingtone: Ringtone? = null
+    private val alarmHandler = Handler(Looper.getMainLooper())
+    private val stopAlarmRunnable = Runnable { stopAlarmSound() }
+    private var lastAlarmTitle: String = "Cook Alert"
+    private var lastAlarmMessage: String = "Target temperature reached!"
+
     override fun onCreate() {
         super.onCreate()
         ensureChannels()
+    }
+
+    override fun onDestroy() {
+        stopAlarmSound()
+        super.onDestroy()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -40,15 +54,32 @@ class CookTrackingService : Service() {
                 broadcastUiAction("markPulled")
                 return START_STICKY
             }
-            ACTION_MUTE_ALARM -> {
+            ACTION_MUTE_ALARM, ACTION_ALARM_DISMISSED -> {
+                stopAlarmSound()
                 val nm = getSystemService(NotificationManager::class.java)
                 nm.cancel(ALARM_NOTIFICATION_ID)
                 broadcastUiAction("muteAlarm")
                 return START_STICKY
             }
+            ACTION_SNOOZE_ALARM -> {
+                stopAlarmSound()
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.cancel(ALARM_NOTIFICATION_ID)
+                val title = intent.getStringExtra(EXTRA_TITLE) ?: lastAlarmTitle
+                TimerAlarmScheduler.schedule(
+                    context = this,
+                    timerId = "snooze_${System.currentTimeMillis()}",
+                    label = title,
+                    durationSeconds = TimerAlarmHelper.SNOOZE_SECONDS
+                )
+                return START_STICKY
+            }
             ACTION_ALARM -> {
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: "Cook Alert"
                 val message = intent.getStringExtra(EXTRA_MESSAGE) ?: "Target temperature reached!"
+                lastAlarmTitle = title
+                lastAlarmMessage = message
+                startLoopingAlarmSound()
                 postAlarmNotification(title, message)
                 return START_STICKY
             }
@@ -146,6 +177,36 @@ class CookTrackingService : Service() {
         }
     }
 
+    private fun startLoopingAlarmSound() {
+        stopAlarmSound()
+        try {
+            val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val rt = RingtoneManager.getRingtone(applicationContext, soundUri) ?: return
+            rt.audioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                rt.isLooping = true
+            }
+            rt.play()
+            alarmRingtone = rt
+            // Safety auto-stop after 2 minutes so unattended alarms don't ring forever
+            alarmHandler.postDelayed(stopAlarmRunnable, 120_000L)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun stopAlarmSound() {
+        alarmHandler.removeCallbacks(stopAlarmRunnable)
+        try {
+            alarmRingtone?.stop()
+        } catch (_: Exception) {
+        }
+        alarmRingtone = null
+    }
+
     private fun postAlarmNotification(title: String, message: String) {
         val openIntent = PendingIntent.getActivity(
             this,
@@ -162,16 +223,34 @@ class CookTrackingService : Service() {
             Intent(this, CookTrackingService::class.java).apply { action = ACTION_MUTE_ALARM },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val snoozeIntent = PendingIntent.getService(
+            this,
+            12,
+            Intent(this, CookTrackingService::class.java).apply {
+                action = ACTION_SNOOZE_ALARM
+                putExtra(EXTRA_TITLE, title)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val dismissIntent = PendingIntent.getService(
+            this,
+            13,
+            Intent(this, CookTrackingService::class.java).apply { action = ACTION_ALARM_DISMISSED },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val notif = Notification.Builder(this, ALARM_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_probe)
             .setContentTitle(title)
             .setContentText(message)
             .setContentIntent(openIntent)
+            .setDeleteIntent(dismissIntent)
             .setCategory(Notification.CATEGORY_ALARM)
             .setAutoCancel(true)
+            .addAction(Notification.Action.Builder(null, "Snooze 2m", snoozeIntent).build())
             .addAction(Notification.Action.Builder(null, "Mute", muteIntent).build())
             .extend(
                 Notification.WearableExtender()
+                    .addAction(Notification.Action.Builder(null, "Snooze 2m", snoozeIntent).build())
                     .addAction(Notification.Action.Builder(null, "Mute", muteIntent).build())
             )
             .build()
@@ -284,6 +363,8 @@ class CookTrackingService : Service() {
         private const val ACTION_ALARM = "uk.co.dnewsholme.rustrecipes.COOK_ALARM"
         private const val ACTION_MARK_PULLED = "uk.co.dnewsholme.rustrecipes.COOK_MARK_PULLED"
         private const val ACTION_MUTE_ALARM = "uk.co.dnewsholme.rustrecipes.COOK_MUTE_ALARM"
+        private const val ACTION_SNOOZE_ALARM = "uk.co.dnewsholme.rustrecipes.COOK_SNOOZE_ALARM"
+        private const val ACTION_ALARM_DISMISSED = "uk.co.dnewsholme.rustrecipes.COOK_ALARM_DISMISSED"
 
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_MESSAGE = "message"

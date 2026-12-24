@@ -42,6 +42,7 @@ class NativeBleBridge(
     private val onVibrateRequested: (Long) -> Unit,
     private val onVolumeNavChanged: (Boolean) -> Unit,
     private val onPrintRequested: (String) -> Unit,
+    private val onPrintHtmlRequested: (String, String) -> Unit,
     private val onSystemBarThemeChanged: (String, Boolean) -> Unit,
     private val onCanUseBiometric: () -> Boolean,
     private val onIsBiometricLockEnabled: () -> Boolean,
@@ -113,6 +114,22 @@ class NativeBleBridge(
     fun printCurrentPage(jobName: String) {
         val safeName = jobName.trim().ifBlank { "RustRecipes" }
         mainHandler.post { onPrintRequested(safeName) }
+    }
+
+    @JavascriptInterface
+    fun printHtml(html: String, jobName: String) {
+        val safeName = jobName.trim().ifBlank { "RustRecipes Report" }
+        mainHandler.post { onPrintHtmlRequested(html, safeName) }
+    }
+
+    @JavascriptInterface
+    fun scheduleTimer(timerId: String, label: String, durationSeconds: Long) {
+        TimerAlarmScheduler.schedule(context, timerId, label, durationSeconds)
+    }
+
+    @JavascriptInterface
+    fun cancelTimer(timerId: String) {
+        TimerAlarmScheduler.cancel(context, timerId)
     }
 
     @JavascriptInterface

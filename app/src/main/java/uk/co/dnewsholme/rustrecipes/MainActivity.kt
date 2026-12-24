@@ -206,6 +206,7 @@ class MainActivity : AppCompatActivity() {
             onVibrateRequested = ::performHaptic,
             onVolumeNavChanged = { enabled -> volumeNavEnabled = enabled },
             onPrintRequested = ::printWebView,
+            onPrintHtmlRequested = ::printHtmlDocument,
             onSystemBarThemeChanged = ::applySystemBarTheme,
             onCanUseBiometric = ::canUseBiometric,
             onIsBiometricLockEnabled = { prefs.getBoolean(KEY_BIOMETRIC_LOCK, false) },
@@ -674,6 +675,25 @@ class MainActivity : AppCompatActivity() {
             val printManager = getSystemService(PrintManager::class.java) ?: return
             val adapter = webView.createPrintDocumentAdapter(jobName)
             printManager.print(jobName, adapter, PrintAttributes.Builder().build())
+        } catch (_: Exception) {
+            Toast.makeText(this, "Unable to open print dialog", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private var printWebViewRef: WebView? = null
+
+    private fun printHtmlDocument(html: String, jobName: String) {
+        try {
+            val tempWebView = WebView(this)
+            printWebViewRef = tempWebView
+            tempWebView.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    val printManager = getSystemService(PrintManager::class.java) ?: return
+                    val adapter = tempWebView.createPrintDocumentAdapter(jobName)
+                    printManager.print(jobName, adapter, PrintAttributes.Builder().build())
+                }
+            }
+            tempWebView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
         } catch (_: Exception) {
             Toast.makeText(this, "Unable to open print dialog", Toast.LENGTH_SHORT).show()
         }
