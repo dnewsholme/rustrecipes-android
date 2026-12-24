@@ -208,7 +208,9 @@ class MainActivity : AppCompatActivity() {
             onIsBiometricLockEnabled = { prefs.getBoolean(KEY_BIOMETRIC_LOCK, false) },
             onSetBiometricLockEnabled = ::setBiometricLoginEnabled,
             onHasSavedBiometricLogin = ::hasSavedBiometricLogin,
-            onPromptBiometricLogin = ::promptBiometricLogin
+            onPromptBiometricLogin = ::promptBiometricLogin,
+            onSetBiometricToken = ::setBiometricToken,
+            onGetBiometricTokenId = { prefs.getString(KEY_BIOMETRIC_TOKEN_ID, "").orEmpty() }
         )
         ContextCompat.registerReceiver(
             this,
@@ -513,12 +515,23 @@ class MainActivity : AppCompatActivity() {
         val setCookie = data.getQueryParameter("set_cookie") ?: return false
         if (setCookie.isNotBlank()) {
             val cm = CookieManager.getInstance()
-            cm.setCookie(serverUrl, setCookie)
-            cm.flush()
-            if (prefs.getBoolean(KEY_BIOMETRIC_LOCK, false)) {
-                saveCurrentSessionForBiometric(serverUrl)
+            val origin = try {
+                val u = Uri.parse(serverUrl)
+                if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}" else serverUrl
+            } catch (_: Exception) {
+                serverUrl
             }
-            webView.loadUrl(serverUrl)
+            cm.setCookie(serverUrl, setCookie) { ok ->
+                if (!ok && origin != serverUrl) {
+                    cm.setCookie(origin, setCookie) {
+                        cm.flush()
+                        runOnUiThread { webView.loadUrl(serverUrl) }
+                    }
+                } else {
+                    cm.flush()
+                    runOnUiThread { webView.loadUrl(serverUrl) }
+                }
+            }
             return true
         }
         return false
@@ -692,18 +705,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun hasSavedBiometricLogin(): Boolean {
         return prefs.getBoolean(KEY_BIOMETRIC_LOCK, false) &&
-            !prefs.getString(KEY_BIOMETRIC_SAVED_COOKIE, null).isNullOrBlank() &&
+            !prefs.getString(KEY_BIOMETRIC_TOKEN, null).isNullOrBlank() &&
             canUseBiometric()
     }
 
-    private fun saveCurrentSessionForBiometric(serverUrl: String): Boolean {
-        val cookie = try {
-            CookieManager.getInstance().getCookie(serverUrl)
-        } catch (_: Exception) {
-            null
-        }
-        if (cookie.isNullOrBlank()) return false
-        prefs.edit().putString(KEY_BIOMETRIC_SAVED_COOKIE, cookie).apply()
+    private fun setBiometricToken(token: String, tokenId: String): Boolean {
+        if (!canUseBiometric() || token.isBlank()) return false
+        prefs.edit()
+            .putBoolean(KEY_BIOMETRIC_LOCK, true)
+            .putString(KEY_BIOMETRIC_TOKEN, token.trim())
+            .putString(KEY_BIOMETRIC_TOKEN_ID, tokenId.trim())
+            .apply()
         return true
     }
 
@@ -711,24 +723,19 @@ class MainActivity : AppCompatActivity() {
         if (!enabled) {
             prefs.edit()
                 .putBoolean(KEY_BIOMETRIC_LOCK, false)
+                .remove(KEY_BIOMETRIC_TOKEN)
+                .remove(KEY_BIOMETRIC_TOKEN_ID)
                 .remove(KEY_BIOMETRIC_SAVED_COOKIE)
                 .apply()
             return true
         }
-        if (!canUseBiometric()) return false
-        val serverUrl = prefs.getString(KEY_SERVER_URL, null)
-        if (!serverUrl.isNullOrBlank()) {
-            saveCurrentSessionForBiometric(serverUrl)
-        }
-        prefs.edit().putBoolean(KEY_BIOMETRIC_LOCK, true).apply()
-        return true
+        return canUseBiometric()
     }
 
     private fun promptBiometricLogin() {
-        val serverUrl = prefs.getString(KEY_SERVER_URL, null)
-        val savedCookie = prefs.getString(KEY_BIOMETRIC_SAVED_COOKIE, null)
-        if (serverUrl.isNullOrBlank() || savedCookie.isNullOrBlank()) {
-            bleBridge.emitBiometricLoginResult(false, "No saved biometric session. Sign in once first.")
+        val savedToken = prefs.getString(KEY_BIOMETRIC_TOKEN, null)
+        if (savedToken.isNullOrBlank()) {
+            bleBridge.emitBiometricLoginResult(false, "No saved biometric token. Enable Biometric Sign-In in Security settings first.")
             return
         }
         if (!canUseBiometric()) {
@@ -744,12 +751,7 @@ class MainActivity : AppCompatActivity() {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     biometricPromptInFlight = false
-                    val cm = CookieManager.getInstance()
-                    savedCookie.split(";").map { it.trim() }.filter { it.contains("=") }.forEach { pair ->
-                        cm.setCookie(serverUrl, pair)
-                    }
-                    cm.flush()
-                    bleBridge.emitBiometricLoginResult(true)
+                    bleBridge.emitBiometricLoginResult(true, token = savedToken)
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -777,5 +779,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_BIOMETRIC_LOCK = "biometric_lock_enabled"
         private const val KEY_BIOMETRIC_SAVED_COOKIE = "biometric_saved_cookie"
+        private const val KEY_BIOMETRIC_TOKEN = "biometric_api_token"
+        private const val KEY_BIOMETRIC_TOKEN_ID = "biometric_api_token_id"
     }
 }

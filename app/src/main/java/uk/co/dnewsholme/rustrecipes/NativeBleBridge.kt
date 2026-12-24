@@ -48,7 +48,9 @@ class NativeBleBridge(
     private val onIsBiometricLockEnabled: () -> Boolean,
     private val onSetBiometricLockEnabled: (Boolean) -> Boolean,
     private val onHasSavedBiometricLogin: () -> Boolean,
-    private val onPromptBiometricLogin: () -> Unit
+    private val onPromptBiometricLogin: () -> Unit,
+    private val onSetBiometricToken: (String, String) -> Boolean,
+    private val onGetBiometricTokenId: () -> String
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val btManager = context.getSystemService(BluetoothManager::class.java)
@@ -166,11 +168,18 @@ class NativeBleBridge(
         mainHandler.post { onPromptBiometricLogin() }
     }
 
-    fun emitBiometricLoginResult(success: Boolean, message: String? = null) {
+    @JavascriptInterface
+    fun setBiometricToken(token: String, tokenId: String): Boolean = onSetBiometricToken(token, tokenId)
+
+    @JavascriptInterface
+    fun getBiometricTokenId(): String = onGetBiometricTokenId()
+
+    fun emitBiometricLoginResult(success: Boolean, message: String? = null, token: String? = null) {
         emit(JSONObject().apply {
             put("type", "biometricLoginResult")
             put("success", success)
             if (!message.isNullOrBlank()) put("message", message)
+            if (!token.isNullOrBlank()) put("token", token)
         })
     }
 
