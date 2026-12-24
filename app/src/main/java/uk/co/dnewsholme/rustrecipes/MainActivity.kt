@@ -9,6 +9,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -63,6 +66,23 @@ class MainActivity : AppCompatActivity() {
     private var volumeNavEnabled = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraUri: Uri? = null
+    private var networkCallbackRegistered = false
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            runOnUiThread {
+                updateWebViewCacheMode(forceOffline = false)
+                webView.evaluateJavascript("window.dispatchEvent(new Event('online'));", null)
+            }
+        }
+
+        override fun onLost(network: Network) {
+            runOnUiThread {
+                updateWebViewCacheMode(forceOffline = false)
+                webView.evaluateJavascript("window.dispatchEvent(new Event('offline'));", null)
+            }
+        }
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -154,6 +174,8 @@ class MainActivity : AppCompatActivity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             userAgentString = "$userAgentString RustRecipesAndroid/${BuildConfig.VERSION_NAME}"
         }
+        updateWebViewCacheMode(forceOffline = false)
+        registerNetworkCallback()
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(webView, true)
@@ -370,6 +392,17 @@ class MainActivity : AppCompatActivity() {
             text = "Retry"
             setOnClickListener {
                 errorOverlay.visibility = View.GONE
+                updateWebViewCacheMode(forceOffline = false)
+                val savedUrl = prefs.getString(KEY_SERVER_URL, null)
+                if (!savedUrl.isNullOrBlank()) webView.loadUrl(savedUrl)
+                else webView.reload()
+            }
+        }
+        val openOfflineBtn = Button(this).apply {
+            text = "Open Offline"
+            setOnClickListener {
+                errorOverlay.visibility = View.GONE
+                updateWebViewCacheMode(forceOffline = true)
                 val savedUrl = prefs.getString(KEY_SERVER_URL, null)
                 if (!savedUrl.isNullOrBlank()) webView.loadUrl(savedUrl)
                 else webView.reload()
@@ -384,6 +417,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(title)
         layout.addView(errorDetailText)
         layout.addView(retryBtn)
+        layout.addView(openOfflineBtn)
         layout.addView(changeUrlBtn)
         return layout
     }
@@ -393,7 +427,41 @@ class MainActivity : AppCompatActivity() {
         errorOverlay.visibility = View.VISIBLE
     }
 
+    private fun isNetworkAvailable(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun updateWebViewCacheMode(forceOffline: Boolean) {
+        val useCache = ServerUrlValidator.shouldUseCacheFallback(
+            isOnline = isNetworkAvailable(),
+            forceOffline = forceOffline
+        )
+        webView.settings.cacheMode = if (useCache) {
+            WebSettings.LOAD_CACHE_ELSE_NETWORK
+        } else {
+            WebSettings.LOAD_DEFAULT
+        }
+    }
+
+    private fun registerNetworkCallback() {
+        try {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return
+            cm.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onDestroy() {
+        if (networkCallbackRegistered) {
+            try {
+                getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback)
+            } catch (_: Exception) {
+            }
+        }
         try {
             unregisterReceiver(cookActionReceiver)
         } catch (_: Exception) {

@@ -53,6 +53,13 @@ object ServerUrlValidator {
         return serverHost.equals(targetHost, ignoreCase = true)
     }
 
+    /**
+     * Returns true when WebView should prefer cached responses (offline or manual Open Offline).
+     */
+    fun shouldUseCacheFallback(isOnline: Boolean, forceOffline: Boolean = false): Boolean {
+        return forceOffline || !isOnline
+    }
+
     private fun extractHost(url: String): String? {
         return try {
             val uri = java.net.URI(url.trim())

@@ -90,4 +90,12 @@ class ServerUrlValidatorTest {
         )
         assertEquals(false, ServerUrlValidator.isSameHost("https://recipes.example.com", "not a url"))
     }
+
+    @Test
+    fun shouldUseCacheFallback_prefersCacheWhenOfflineOrForced() {
+        assertEquals(false, ServerUrlValidator.shouldUseCacheFallback(isOnline = true, forceOffline = false))
+        assertEquals(true, ServerUrlValidator.shouldUseCacheFallback(isOnline = false, forceOffline = false))
+        assertEquals(true, ServerUrlValidator.shouldUseCacheFallback(isOnline = true, forceOffline = true))
+        assertEquals(true, ServerUrlValidator.shouldUseCacheFallback(isOnline = false, forceOffline = true))
+    }
 }
