@@ -2,7 +2,8 @@
 
 # RustRecipes Android
 
-**Native Android companion app for [RustRecipes](https://github.com/dnewsholme/rustrecipes)** — bring your self-hosted recipes, meal planner, shopping list, and **Combustion Predictive Thermometer** into a fast native shell with pure Android BLE, background cook tracking, offline sync, and biometric sign-in.
+**The official native Android companion app for [RustRecipes](https://github.com/dnewsholme/rustrecipes).**  
+Cook hands-free with your self-hosted recipes, meal plans, shopping lists, offline sync, background timers, and **Combustion Predictive Thermometer** support.
 
 [![Latest Release](https://img.shields.io/github/v/release/dnewsholme/rustrecipes-android?style=flat-square&color=f59e0b)](https://github.com/dnewsholme/rustrecipes-android/releases/latest)
 [![Android CI](https://img.shields.io/github/actions/workflow/status/dnewsholme/rustrecipes-android/build-apk.yml?style=flat-square&label=Build%20APK)](https://github.com/dnewsholme/rustrecipes-android/actions)
@@ -13,57 +14,63 @@
 
 ---
 
-## Companion to RustRecipes
+## Screenshots
 
-This app is the official Android companion to the **[RustRecipes](https://github.com/dnewsholme/rustrecipes)** self-hosted recipe manager. On first launch it prompts for your server's HTTPS URL, and loads your live instance directly so UI, recipe, and decoder updates roll out automatically without waiting for an APK update.
-
-## Why It Exists
-
-On Android 17 (`CP4A.261205.008.B2`), Chromium's Android Web Bluetooth wrapper (reproduced across Chrome, Brave, and Chrome Beta) hangs on `readValue()` / `startNotifications()` with a `NullPointerException` in `BluetoothGattCharacteristicWrapper.a`. **RustRecipes Android** replaces Chromium's Web Bluetooth layer with **pure native Android `BluetoothGatt` / `BluetoothLeScanner`**, while unlocking native Android features that PWAs can't access.
+| Recipes Library | Recipe View | Hands-Free Cook Mode | Combustion Probe |
+| :---: | :---: | :---: | :---: |
+| ![Recipes Library](docs/screenshots/01-recipes.png) | ![Recipe View](docs/screenshots/03-recipe.png) | ![Cook Mode](docs/screenshots/04-cook-mode.png) | ![Combustion Probe](docs/screenshots/02-probe.png) |
 
 ---
 
-## Features
+## Getting Started
 
-### Native Combustion Probe & Cook Tracking
-- **Pure Native BLE & GATT:** Passive advertisement scanning, MeatNet device discovery, direct GATT connections, and UART log sync via `window.RustRecipesNativeBle`.
-- **Android 16/17 Live Updates:** Foreground cook service (`connectedDevice`) using `Notification.ProgressStyle` multi-segment progress (`Cook` → `Rest`), live status bar chip, lock screen ETA, **Mark Pulled** / **Stop** controls, and Wear OS notification actions.
-- **Looping Cook & Timer Alarms:** High-priority `USAGE_ALARM` notifications with looping alert sound, vibration, **Snooze 2m**, **Mute**, and **Cancel** actions.
-- **Home Screen Cook Widget:** 2×1 widget displaying live core temp, target temp, and remaining ETA.
+1. **Install the APK** from the [Latest Release](https://github.com/dnewsholme/rustrecipes-android/releases/latest) (or track updates automatically with **[Obtainium](https://obtainium.imranr.dev/)** using this repository URL).
+2. **Connect to your server:** On first launch, enter the HTTPS URL of your self-hosted **[RustRecipes](https://github.com/dnewsholme/rustrecipes)** instance.
+3. **Sign in:** Log in with your username/password, **Pocket ID / OIDC**, **Google**, or enable **Biometric Sign-In** (fingerprint/face) in **Settings → Security**.
 
-### Cooking Timers & Kitchen UX
-- **Screen-Off Cooking Timers:** Backed by Android `AlarmManager` (`setExactAndAllowWhileIdle`) with promoted ongoing countdown notifications, **Cancel** / **Mute** controls, and reload persistence.
-- **Hands-Free Cook Mode:** Automatic `Keep Screen On`, optional battery optimization exemption, haptic feedback, and **Volume Up/Down** step navigation.
-- **Native Print & PDF Export:** Prints recipes, shopping lists, and Combustion cook report HTML through Android `PrintManager`.
-- **Camera & Share Target:** Upload recipe photos directly from the camera (`FileProvider`), and share recipe URLs, Combustion `.csv` logs, or images straight into RustRecipes from Android's Share sheet.
-
-### Offline-First & Background Sync
-- **Offline Recipes & Meal Plan:** Caches recipes and meal plans locally and queues offline edits/creates/toggles/deletes in a persistent FIFO queue, with an interactive **Offline Sync Queue** inspector.
-- **WorkManager Background Sync:** Periodically refreshes cached recipes and meal plans in the background (`Off` / `1h` / `3h` / `6h` / `12h` configurable in **Settings → Android App**).
-- **Offline Fallback:** Automatically switches WebView cache mode when offline and offers an **Open Offline** button on cold-start network errors.
-
-### Authentication, Polish & Updates
-- **OIDC, Pocket ID & Google OAuth:** Seamless **Chrome Custom Tab** passkey/SSO flow (`?mobile=1` + one-time `/login/mobile-exchange` code handoff).
-- **Biometric Sign-In:** Logout-safe fingerprint/face/PIN sign-in (`BiometricPrompt`) backed by a revocable API token managed in **Settings → Security**.
-- **Native Polish:** Android 12+ SplashScreen, edge-to-edge system bar insets, theme-synced status/navigation bar colors, pull-to-refresh, and app shortcuts (**New Recipe**, **Meal Plan**, **Shopping List**, **Combustion Probe**).
-- **Auto-Updates & Obtainium:** Built-in `/releases/latest` update checker with in-app APK installer, plus GitHub Releases formatted for **Obtainium**.
+Because the app loads your live RustRecipes server, UI improvements and recipe features appear automatically without needing an APK update.
 
 ---
 
-## Self-Hosting: OIDC / Pocket ID / Google OAuth
+## What It Adds Over the Browser
 
-Passkey-only identity providers such as **Pocket ID** validate strictly against their configured web `APP_URL` and reject WebView WebAuthn origins (`android:apk-key-hash:...`).
+- **Reliable Native Bluetooth (Combustion Probe):** Uses Android's native `BluetoothLeScanner` and `BluetoothGatt` stack instead of Chromium Web Bluetooth (fixing Android 17 Web Bluetooth GATT hangs).
+- **Live Cook Tracking & Lock-Screen Controls:** Ongoing foreground service with Android 16/17 Live Update status bar chips, multi-segment `Cook → Rest` progress, **Mark Pulled** / **Stop** actions, Wear OS actions, and a **2×1 home screen widget**.
+- **Screen-Off Cooking Timers:** `AlarmManager`-backed countdowns with themed amber notifications, big at-a-glance timer text, **Mute** / **Cancel** buttons, and looping alarms with **Snooze 2m**.
+- **Hands-Free Cook Mode:** Keeps your screen awake, supports **Volume Up / Down** buttons to flip steps, and provides haptic feedback.
+- **Offline Recipes & Background Sync:** Browse cached recipes and meal plans offline, queue changes for automatic sync, and refresh cache periodically in the background via WorkManager (**Settings → Android App**).
+- **Biometric & Passkey Login:** Supports passkeys via Chrome Custom Tabs (`?mobile=1`) and logout-safe **Biometric Sign-In** backed by revocable API tokens.
+- **Share, Camera & Print:** Share recipe URLs, `.csv` probe logs, or photos straight into RustRecipes, snap recipe photos with the camera, and print/export PDFs via Android's print dialog.
+- **Built-In Update Checker:** Checks GitHub Releases for newer APKs and lets you install updates from inside the app.
+
+---
+
+## Self-Hosting: OIDC / Pocket ID / Google Login
+
+Passkey-only identity providers such as **Pocket ID** validate strictly against their configured web `APP_URL` and reject WebView WebAuthn origins.
 
 1. Run an up-to-date **[RustRecipes](https://github.com/dnewsholme/rustrecipes)** server (includes `?mobile=1` Custom Tab handoff and `/login/mobile-exchange`).
 2. Configure OIDC / Pocket ID / Google OAuth on your RustRecipes server as normal — no extra Android redirect URIs are required on your identity provider.
-3. Tapping **Sign in with OIDC** or **Sign in with Google** in the app opens a **Chrome Custom Tab** (with full passkey support) and exchanges a short-lived one-time code back into the WebView via `rustrecipes://auth/callback?code=...`.
+3. Tapping **Sign in with OIDC** or **Sign in with Google** in the app opens a **Chrome Custom Tab** (with full passkey support) and hands a short-lived one-time code back into the app via `rustrecipes://auth/callback?code=...`.
 
 ---
 
-## JavaScript Bridge (`window.RustRecipesNativeBle`)
+## Automated Releases & Building
+
+- Pushing changes to app code (`app/`, `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradle/`) on `main` automatically runs unit tests + Android Lint, bumps the patch `vX.Y.Z` tag, builds the APK, and publishes a release.
+- Documentation-only pushes (such as `README.md`) still run tests and lint without creating a new APK release.
 
 <details>
-<summary>Expand full bridge contract</summary>
+<summary>Signing secrets &amp; developer bridge reference</summary>
+
+### Optional Signing Secrets
+Configure these secrets in your repository settings to produce signed release APKs:
+- `ANDROID_KEYSTORE_BASE64` — base64-encoded `.jks` / `.keystore` file
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
+
+### JavaScript Bridge (`window.RustRecipesNativeBle`)
 
 ```ts
 interface RustRecipesNativeBle {
@@ -93,6 +100,7 @@ interface RustRecipesNativeBle {
   printHtml(html: string, jobName: string): void;
   scheduleTimer(timerId: string, label: string, durationSeconds: number): void;
   cancelTimer(timerId: string): void;
+  setTimerMuted(timerId: string, muted: boolean): void;
   setSystemBarTheme(bgHex: string, isLight: boolean): void;
   canUseBiometric(): boolean;
   isBiometricLockEnabled(): boolean;
@@ -110,16 +118,3 @@ interface RustRecipesNativeBle {
 ```
 
 </details>
-
----
-
-## CI & Building
-
-Both `.github/workflows/build-apk.yml` and `.forgejo/workflows/build-apk.yml` run unit tests, Android Lint, debug builds on every push/PR, and signed release APKs + GitHub Releases on `v*` tags.
-
-### Optional Signing Secrets
-Configure these secrets in your repository settings to produce signed release APKs:
-- `ANDROID_KEYSTORE_BASE64` — base64-encoded `.jks` / `.keystore` file
-- `ANDROID_KEYSTORE_PASSWORD`
-- `ANDROID_KEY_ALIAS`
-- `ANDROID_KEY_PASSWORD`
