@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.SystemClock
 import android.widget.RemoteViews
@@ -211,6 +213,8 @@ object TimerAlarmScheduler {
             notifId,
             Notification.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_probe)
+                .setLargeIcon(Icon.createWithResource(context, R.mipmap.ic_launcher))
+                .setColor(Color.parseColor("#F59E0B"))
                 .setContentTitle("Timer finished")
                 .setContentText("$label is done (muted)")
                 .setContentIntent(openIntent)
@@ -270,6 +274,8 @@ object TimerAlarmScheduler {
 
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_probe)
+            .setLargeIcon(Icon.createWithResource(context, R.mipmap.ic_launcher))
+            .setColor(Color.parseColor("#F59E0B"))
             .setContentTitle(label)
             .setContentText(if (muted) "Muted" else "Cooking timer")
             .setCustomContentView(customView)
