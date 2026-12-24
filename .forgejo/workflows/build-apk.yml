@@ -70,11 +70,19 @@ jobs:
             echo "configured=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Compute version metadata
+      - name: Compute version metadata (GitVersion when Docker is available)
         id: version
         run: |
           set -euo pipefail
           RELEASE_TAG=""
+          MAJOR_MINOR_PATCH=""
+          SEMVER=""
+          if command -v docker >/dev/null 2>&1; then
+            if GV_JSON=$(docker run --rm --user 0:0 -e DO_NOT_TRACK=1 -v "${{ github.workspace }}:/repo" gittools/gitversion:7.0.0 /repo 2>/dev/null); then
+              SEMVER=$(echo "$GV_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['SemVer'])" || true)
+              MAJOR_MINOR_PATCH=$(echo "$GV_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['MajorMinorPatch'])" || true)
+            fi
+          fi
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
             RELEASE_TAG="${GITHUB_REF_NAME}"
@@ -84,26 +92,38 @@ jobs:
             BASE_REF="${LATEST_TAG:-HEAD~1}"
             APP_CHANGED="$(git diff --name-only "$BASE_REF" HEAD -- app/ build.gradle.kts settings.gradle.kts gradle.properties gradle/ 2>/dev/null || true)"
             if [[ -z "$HEAD_TAG" && -n "$APP_CHANGED" ]]; then
-              CLEAN="${LATEST_TAG#v}"
-              IFS='.' read -r MAJOR MINOR PATCH <<< "${CLEAN:-0.1.0}"
-              MAJOR="${MAJOR:-0}"
-              MINOR="${MINOR:-1}"
-              PATCH="$(( ${PATCH:-0} + 1 ))"
-              RELEASE_TAG="v${MAJOR}.${MINOR}.${PATCH}"
-              VER="${RELEASE_TAG#v}"
+              if [[ -n "$MAJOR_MINOR_PATCH" ]]; then
+                RELEASE_TAG="v${MAJOR_MINOR_PATCH}"
+                VER="${MAJOR_MINOR_PATCH}"
+              else
+                CLEAN="${LATEST_TAG#v}"
+                IFS='.' read -r MAJOR MINOR PATCH <<< "${CLEAN:-0.1.0}"
+                MAJOR="${MAJOR:-0}"
+                MINOR="${MINOR:-1}"
+                PATCH="$(( ${PATCH:-0} + 1 ))"
+                RELEASE_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+                VER="${RELEASE_TAG#v}"
+              fi
             else
-              VER="0.1.0-${GITHUB_SHA::7}"
+              VER="${SEMVER:-0.1.0-${GITHUB_SHA::7}}"
             fi
           else
-            VER="0.1.0-${GITHUB_SHA::7}"
+            VER="${SEMVER:-0.1.0-${GITHUB_SHA::7}}"
           fi
           CODE="${GITHUB_RUN_NUMBER:-1}"
           echo "name=$VER" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Run Unit Tests & Android Lint
-        run: gradle testDebugUnitTest lintDebug --no-daemon
+      - name: Run Unit Tests, Code Coverage & Android Lint
+        run: gradle testDebugUnitTest jacocoTestReport lintDebug --no-daemon
+
+      - name: Upload Code Coverage Report
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: android-code-coverage
+          path: app/build/reports/jacoco/jacocoTestReport/**
 
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
@@ -171,3 +191,35 @@ jobs:
               -F "attachment=@${apk}" \
               "${API_BASE}/releases/${REL_ID}/assets" >/dev/null
           done
+
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Semgrep SAST Scan (if Docker is available)
+        run: |
+          set -euo pipefail
+          if ! command -v docker >/dev/null 2>&1; then
+            echo "Docker not available on Forgejo runner; skipping Semgrep scan."
+            exit 0
+          fi
+          docker run --rm -v "${{ github.workspace }}:/src" semgrep/semgrep:latest \
+            semgrep scan \
+            --metrics=off \
+            --config p/kotlin \
+            --config p/android \
+            --config p/secrets \
+            --sarif \
+            --output /src/semgrep.sarif \
+            /src || true
+
+      - name: Upload Semgrep SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: sast-semgrep-sarif
+          path: semgrep.sarif

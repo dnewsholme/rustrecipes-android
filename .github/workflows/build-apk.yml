@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: write
+  security-events: write
 
 jobs:
   build:
@@ -60,10 +61,15 @@ jobs:
             echo "configured=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Compute version metadata
+      - name: Compute version metadata with GitVersion
         id: version
         run: |
           set -euo pipefail
+          GITVERSION_IMAGE="gittools/gitversion:7.0.0"
+          GV_JSON=$(docker run --rm --user 0:0 -e DO_NOT_TRACK=1 -v "${{ github.workspace }}:/repo" "${GITVERSION_IMAGE}" /repo)
+          echo "$GV_JSON"
+          SEMVER=$(echo "$GV_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['SemVer'])")
+          MAJOR_MINOR_PATCH=$(echo "$GV_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['MajorMinorPatch'])")
           RELEASE_TAG=""
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
@@ -74,26 +80,59 @@ jobs:
             BASE_REF="${LATEST_TAG:-HEAD~1}"
             APP_CHANGED="$(git diff --name-only "$BASE_REF" HEAD -- app/ build.gradle.kts settings.gradle.kts gradle.properties gradle/ 2>/dev/null || true)"
             if [[ -z "$HEAD_TAG" && -n "$APP_CHANGED" ]]; then
-              CLEAN="${LATEST_TAG#v}"
-              IFS='.' read -r MAJOR MINOR PATCH <<< "${CLEAN:-0.1.0}"
-              MAJOR="${MAJOR:-0}"
-              MINOR="${MINOR:-1}"
-              PATCH="$(( ${PATCH:-0} + 1 ))"
-              RELEASE_TAG="v${MAJOR}.${MINOR}.${PATCH}"
-              VER="${RELEASE_TAG#v}"
+              RELEASE_TAG="v${MAJOR_MINOR_PATCH}"
+              VER="${MAJOR_MINOR_PATCH}"
             else
-              VER="0.1.0-${GITHUB_SHA::7}"
+              VER="${SEMVER}"
             fi
           else
-            VER="0.1.0-${GITHUB_SHA::7}"
+            VER="${SEMVER}"
           fi
           CODE="${GITHUB_RUN_NUMBER:-1}"
           echo "name=$VER" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Run Unit Tests & Android Lint
-        run: gradle testDebugUnitTest lintDebug --no-daemon
+      - name: Run Unit Tests, Code Coverage & Android Lint
+        run: gradle testDebugUnitTest jacocoTestReport lintDebug --no-daemon
+
+      - name: Publish Code Coverage Summary
+        if: always()
+        run: |
+          XML="app/build/reports/jacoco/jacocoTestReport/jacocoTestReport.xml"
+          if [ ! -f "$XML" ]; then
+            echo "No JaCoCo report found at $XML"
+            exit 0
+          fi
+          python3 - "$XML" >> "$GITHUB_STEP_SUMMARY" <<'PYEOF'
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          print("### Android Unit Test Code Coverage (JaCoCo)\n")
+          print("| Metric | Covered | Missed | Coverage |")
+          print("| :--- | ---: | ---: | ---: |")
+          for c in root.findall("counter"):
+              ctype = c.attrib["type"].title()
+              covered = int(c.attrib["covered"])
+              missed = int(c.attrib["missed"])
+              total = covered + missed
+              pct = (covered / total * 100.0) if total else 0.0
+              print(f"| {ctype} | {covered} | {missed} | **{pct:.1f}%** |")
+          PYEOF
+
+      - name: Upload Code Coverage Report
+        if: always() && hashFiles('app/build/reports/jacoco/jacocoTestReport/**') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-code-coverage
+          path: app/build/reports/jacoco/jacocoTestReport/**
+
+      - name: Upload Android Lint SARIF
+        if: always() && hashFiles('app/build/reports/lint-results-debug.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: app/build/reports/lint-results-debug.sarif
+          category: android-lint
 
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
@@ -147,3 +186,47 @@ jobs:
             --target "${GITHUB_SHA}" \
             --generate-notes \
             --title "RustRecipes Android ${RELEASE_TAG}"
+
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Semgrep SAST Scan
+        run: |
+          set -euo pipefail
+          docker run --rm -v "${{ github.workspace }}:/src" semgrep/semgrep:latest \
+            semgrep scan \
+            --metrics=off \
+            --config p/kotlin \
+            --config p/android \
+            --config p/secrets \
+            --sarif \
+            --output /src/semgrep.sarif \
+            /src || true
+          if [ -f semgrep.sarif ]; then
+            python3 - semgrep.sarif >> "$GITHUB_STEP_SUMMARY" <<'PYEOF'
+            import sys, json
+            data = json.load(open(sys.argv[1]))
+            results = sum(len(r.get("results", [])) for r in data.get("runs", []))
+            print(f"### Semgrep SAST Summary\n\n- Total findings: **{results}**")
+            PYEOF
+          fi
+
+      - name: Upload Semgrep SARIF artifact
+        if: always() && hashFiles('semgrep.sarif') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: sast-semgrep-sarif
+          path: semgrep.sarif
+
+      - name: Upload Semgrep SARIF to Security tab
+        if: always() && hashFiles('semgrep.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep

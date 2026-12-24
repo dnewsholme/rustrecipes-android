@@ -1,0 +1,29 @@
+calculation:
+  branches:
+    main:
+      increment: Patch
+      is-main-branch: true
+      label: ''
+      mode: ContinuousDeployment
+      prevent-increment:
+        of-merged-branch: false
+      regex: "^master$|^main$|^trunk$"
+    feature:
+      increment: Inherit
+      label: "{BranchName}"
+      mode: ContinuousDeployment
+      regex: "feature?[/-]"
+    pull-request:
+      increment: Patch
+      label: "PR-{BranchName}"
+      mode: ContinuousDelivery
+      regex: "(pull|pr)[/-]"
+  increment: Patch
+  major-version-bump-message: "\\+semver:\\s?(breaking|major)"
+  minor-version-bump-message: "\\+semver:\\s?(feature|minor)"
+  mode: ContinuousDeployment
+  no-bump-message: "\\+semver:\\s?(none|skip)"
+  patch-version-bump-message: "\\+semver:\\s?(fix|patch)"
+  tag-prefix: "[vV]"
+output: {}
+workflow: TrunkBased/preview1
