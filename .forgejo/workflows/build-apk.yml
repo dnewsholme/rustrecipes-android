@@ -46,12 +46,14 @@ jobs:
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
           echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
 
-      - name: Install Gradle 8.11.1
+      - name: Install Gradle
         run: |
           set -euo pipefail
-          GRADLE_DIR="$HOME/gradle-8.11.1"
+          GRADLE_VER=$(sed -n 's/.*gradle-\([0-9.]*\)-bin\.zip/\1/p' gradle/wrapper/gradle-wrapper.properties)
+          GRADLE_VER="${GRADLE_VER:-8.11.1}"
+          GRADLE_DIR="$HOME/gradle-${GRADLE_VER}"
           if [ ! -x "$GRADLE_DIR/bin/gradle" ]; then
-            curl -fsSL "https://services.gradle.org/distributions/gradle-8.11.1-bin.zip" -o /tmp/gradle.zip
+            curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VER}-bin.zip" -o /tmp/gradle.zip
             unzip -q /tmp/gradle.zip -d "$HOME"
             rm -f /tmp/gradle.zip
           fi

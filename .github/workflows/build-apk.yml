@@ -32,10 +32,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Read Gradle version from wrapper properties
+        id: gradle-ver
+        run: |
+          VER=$(sed -n 's/.*gradle-\([0-9.]*\)-bin\.zip/\1/p' gradle/wrapper/gradle-wrapper.properties)
+          echo "version=${VER:-8.11.1}" >> "$GITHUB_OUTPUT"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.11.1'
+          gradle-version: ${{ steps.gradle-ver.outputs.version }}
 
       - name: Set up Android SDK 36
         run: |
