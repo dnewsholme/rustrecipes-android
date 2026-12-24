@@ -9,7 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
-import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -241,7 +240,6 @@ class CookTrackingService : Service() {
         )
         val notif = Notification.Builder(this, ALARM_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_probe)
-            .setLargeIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
             .setColor(Color.parseColor("#EF4444"))
             .setContentTitle(title)
             .setContentText(message)
@@ -307,7 +305,6 @@ class CookTrackingService : Service() {
 
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_probe)
-            .setLargeIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
             .setColor(Color.parseColor("#F59E0B"))
             .setContentTitle(title)
             .setContentText(contentText)
