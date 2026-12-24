@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -18,6 +19,8 @@ class CookWidgetProviderTest {
     fun updateAndClear_persistWidgetStateAndRunOnUpdate() {
         val context: Context = ApplicationProvider.getApplicationContext()
         val prefs = context.getSharedPreferences("cook_widget_prefs", Context.MODE_PRIVATE)
+        val manager = AppWidgetManager.getInstance(context)
+        val widgetId = shadowOf(manager).createWidget(CookWidgetProvider::class.java, R.layout.widget_live_cook)
 
         CookWidgetProvider.update(
             context = context,
@@ -30,8 +33,7 @@ class CookWidgetProviderTest {
         assertEquals("Brisket", prefs.getString("title", null))
         assertTrue(prefs.getString("body", "").orEmpty().contains("88.5°C"))
 
-        val manager = AppWidgetManager.getInstance(context)
-        CookWidgetProvider().onUpdate(context, manager, intArrayOf(1))
+        CookWidgetProvider().onUpdate(context, manager, intArrayOf(widgetId))
 
         CookWidgetProvider.clear(context)
         assertEquals("RustRecipes", prefs.getString("title", null))
