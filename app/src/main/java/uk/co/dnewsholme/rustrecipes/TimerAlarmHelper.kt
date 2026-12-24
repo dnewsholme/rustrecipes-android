@@ -7,6 +7,7 @@ import kotlin.math.abs
  */
 object TimerAlarmHelper {
     const val SNOOZE_SECONDS = 120L
+    const val ADD_MINUTE_SECONDS = 60L
 
     fun notificationIdForTimer(timerId: String): Int {
         val hash = abs(timerId.hashCode())
@@ -20,5 +21,11 @@ object TimerAlarmHelper {
     fun formatCountdownLabel(label: String): String {
         val clean = label.trim()
         return if (clean.isEmpty()) "Cooking Timer" else clean
+    }
+
+    fun computeExtendedTriggerMs(currentTriggerAtMs: Long, nowMs: Long, addSeconds: Long): Long {
+        val safeAdd = clampDurationSeconds(addSeconds)
+        val base = maxOf(currentTriggerAtMs, nowMs)
+        return base + safeAdd * 1000L
     }
 }

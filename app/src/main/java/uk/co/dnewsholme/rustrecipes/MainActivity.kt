@@ -3,6 +3,7 @@ package uk.co.dnewsholme.rustrecipes
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,12 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.nfc.NdefMessage
+import android.nfc.NdefRecord
+import android.nfc.NfcAdapter
+import android.nfc.Tag
+import android.nfc.tech.Ndef
+import android.nfc.tech.NdefFormatable
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -68,12 +75,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var errorOverlay: LinearLayout
     private lateinit var errorDetailText: TextView
     private lateinit var bleBridge: NativeBleBridge
+    private lateinit var webViewBackCallback: OnBackPressedCallback
+    private lateinit var cookVoiceController: CookVoiceController
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
     private var volumeNavEnabled = false
     private var biometricPromptInFlight = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraUri: Uri? = null
     private var networkCallbackRegistered = false
+    private var pendingNfcWriteUri: String? = null
+    private var nfcWriteDialog: AlertDialog? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -125,7 +136,29 @@ class MainActivity : AppCompatActivity() {
                 )
                 return
             }
+            if (action.startsWith("timerExtend:")) {
+                val parts = action.removePrefix("timerExtend:").split(':')
+                if (parts.size >= 2) {
+                    val id = org.json.JSONObject.quote(parts[0])
+                    val deltaSeconds = parts[1].toLongOrNull() ?: TimerAlarmHelper.ADD_MINUTE_SECONDS
+                    webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('rr-timer-extend',{detail:{id:$id,deltaSeconds:$deltaSeconds}}));",
+                        null
+                    )
+                }
+                return
+            }
             bleBridge.emitUiAction(action)
+        }
+    }
+
+    private val audioPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            cookVoiceController.startListening()
+        } else {
+            bleBridge.emitVoiceState(false, "Microphone permission denied.")
         }
     }
 
@@ -206,6 +239,26 @@ class MainActivity : AppCompatActivity() {
             setAcceptThirdPartyCookies(webView, true)
         }
 
+        cookVoiceController = CookVoiceController(
+            context = this,
+            onCommand = { cmd, transcript ->
+                when (cmd) {
+                    VoiceCommandParser.VoiceCommand.NextStep ->
+                        bleBridge.emitVoiceCommand("next", transcript)
+                    VoiceCommandParser.VoiceCommand.PrevStep ->
+                        bleBridge.emitVoiceCommand("previous", transcript)
+                    VoiceCommandParser.VoiceCommand.RepeatStep ->
+                        bleBridge.emitVoiceCommand("repeat", transcript)
+                    is VoiceCommandParser.VoiceCommand.StartTimer ->
+                        bleBridge.emitVoiceCommand("timer", transcript, cmd.minutes)
+                    VoiceCommandParser.VoiceCommand.None -> Unit
+                }
+            },
+            onListeningChanged = { listening, error ->
+                bleBridge.emitVoiceState(listening, error)
+            }
+        )
+
         bleBridge = NativeBleBridge(
             context = this,
             webView = webView,
@@ -228,7 +281,16 @@ class MainActivity : AppCompatActivity() {
             onHasSavedBiometricLogin = ::hasSavedBiometricLogin,
             onPromptBiometricLogin = ::promptBiometricLogin,
             onSetBiometricToken = ::setBiometricToken,
-            onGetBiometricTokenId = { prefs.getString(KEY_BIOMETRIC_TOKEN_ID, "").orEmpty() }
+            onGetBiometricTokenId = { prefs.getString(KEY_BIOMETRIC_TOKEN_ID, "").orEmpty() },
+            onCanScheduleExactAlarms = { TimerAlarmScheduler.canScheduleExactAlarms(this) },
+            onRequestExactAlarmPermission = ::requestExactAlarmPermission,
+            onIsNativeVoiceAvailable = { cookVoiceController.isAvailable() },
+            onStartVoiceCommands = ::startVoiceCommands,
+            onStopVoiceCommands = { cookVoiceController.stopListening() },
+            onSpeakText = { text -> cookVoiceController.speak(text) },
+            onStopSpeaking = { cookVoiceController.stopSpeaking() },
+            onCanWriteNfc = ::canWriteNfc,
+            onWriteNfcUri = ::beginNfcWrite
         )
         ContextCompat.registerReceiver(
             this,
@@ -294,9 +356,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
         webView.webViewClient = object : WebViewClient() {
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                if (::webViewBackCallback.isInitialized) {
+                    webViewBackCallback.isEnabled = webView.canGoBack()
+                }
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 swipeRefresh.isRefreshing = false
+                if (::webViewBackCallback.isInitialized) {
+                    webViewBackCallback.isEnabled = webView.canGoBack()
+                }
                 if (errorOverlay.visibility == View.VISIBLE && url != null && !url.startsWith("data:")) {
                     errorOverlay.visibility = View.GONE
                 }
@@ -341,11 +413,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+        webViewBackCallback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) webView.goBack() else finish()
+                if (webView.canGoBack()) {
+                    webView.goBack()
+                    isEnabled = webView.canGoBack()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
             }
-        })
+        }
+        onBackPressedDispatcher.addCallback(this, webViewBackCallback)
 
         requestBleAndNotificationPermissions()
 
@@ -366,9 +445,23 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (handlePendingNfcWrite(intent)) return
         val savedUrl = prefs.getString(KEY_SERVER_URL, null) ?: return
-        if (!handleAuthCallbackIntent(savedUrl, intent) && !handleOpenPathIntent(savedUrl, intent)) {
+        if (!handleAuthCallbackIntent(savedUrl, intent) &&
+            !handleDeepLinkIntent(savedUrl, intent) &&
+            !handleOpenPathIntent(savedUrl, intent)
+        ) {
             handleShareIntent(savedUrl, intent)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (::cookVoiceController.isInitialized) {
+            cookVoiceController.stopListening()
+        }
+        if (pendingNfcWriteUri != null) {
+            disableNfcForegroundDispatch()
         }
     }
 
@@ -506,6 +599,11 @@ class MainActivity : AppCompatActivity() {
             unregisterReceiver(cookActionReceiver)
         } catch (_: Exception) {
         }
+        if (::cookVoiceController.isInitialized) {
+            cookVoiceController.destroy()
+        }
+        nfcWriteDialog?.dismiss()
+        nfcWriteDialog = null
         bleBridge.cleanup()
         webView.destroy()
         super.onDestroy()
@@ -513,10 +611,52 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadInitialUrl(serverUrl: String, intent: Intent?) {
         if (!handleAuthCallbackIntent(serverUrl, intent) &&
+            !handleDeepLinkIntent(serverUrl, intent) &&
             !handleOpenPathIntent(serverUrl, intent) &&
             !handleShareIntent(serverUrl, intent)
         ) {
             webView.loadUrl(serverUrl)
+        }
+    }
+
+    private fun handleDeepLinkIntent(serverUrl: String, intent: Intent?): Boolean {
+        if (intent == null) return false
+        var uriString: String? = intent.data?.toString()
+        if (uriString.isNullOrBlank() && intent.action == NfcAdapter.ACTION_NDEF_DISCOVERED) {
+            val msgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES, NdefMessage::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES)
+                    ?.filterIsInstance<NdefMessage>()
+                    ?.toTypedArray()
+            }
+            val rec = msgs?.firstOrNull()?.records?.firstOrNull()
+            uriString = rec?.toUri()?.toString()
+        }
+        val resolved = ServerUrlValidator.resolveDeepLink(serverUrl, uriString) ?: return false
+        return when (resolved) {
+            is ServerUrlValidator.DeepLinkResult.Route -> {
+                webView.loadUrl(resolved.url)
+                true
+            }
+            is ServerUrlValidator.DeepLinkResult.StartTimer -> {
+                val timerId = "deeplink_${System.currentTimeMillis()}"
+                TimerAlarmScheduler.schedule(this, timerId, resolved.label, resolved.seconds)
+                val needsLoad = webView.url.isNullOrBlank()
+                if (needsLoad) {
+                    webView.loadUrl(serverUrl)
+                }
+                val delayMs = if (needsLoad) 1500L else 0L
+                val safeLabel = org.json.JSONObject.quote(resolved.label)
+                webView.postDelayed({
+                    webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('rr-deep-link-timer',{detail:{seconds:${resolved.seconds},label:$safeLabel}}));",
+                        null
+                    )
+                }, delayMs)
+                true
+            }
         }
     }
 
@@ -588,7 +728,7 @@ class MainActivity : AppCompatActivity() {
         val kind = ServerUrlValidator.classifyShareMime(intent.type)
         if (kind == ServerUrlValidator.ShareKind.URL) {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return false
-            val target = ServerUrlValidator.buildShareTargetUrl(serverUrl, sharedText) ?: return false
+            val target = ServerUrlValidator.resolveSharedTextTarget(serverUrl, sharedText) ?: return false
             webView.loadUrl(target)
             return true
         }
@@ -626,6 +766,152 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return false
+    }
+
+    private fun requestExactAlarmPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (TimerAlarmScheduler.canScheduleExactAlarms(this)) {
+            Toast.makeText(this, "Exact timer alarms are already allowed", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            startActivity(
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+            )
+        } catch (_: Exception) {
+            Toast.makeText(this, "Open Alarms & Reminders settings to enable exact timers", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun startVoiceCommands(): Boolean {
+        if (!cookVoiceController.isAvailable()) {
+            bleBridge.emitVoiceState(false, "Speech recognition is unavailable on this device.")
+            return false
+        }
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return true
+        }
+        return cookVoiceController.startListening()
+    }
+
+    private fun canWriteNfc(): Boolean {
+        return try {
+            NfcAdapter.getDefaultAdapter(this)?.isEnabled == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun beginNfcWrite(uri: String, label: String) {
+        val adapter = NfcAdapter.getDefaultAdapter(this)
+        if (adapter == null || !adapter.isEnabled) {
+            Toast.makeText(this, "Enable NFC on this device first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cleanUri = uri.trim()
+        if (cleanUri.isEmpty()) return
+        pendingNfcWriteUri = cleanUri
+        enableNfcForegroundDispatch(adapter)
+        nfcWriteDialog?.dismiss()
+        val displayLabel = label.trim().ifBlank { "recipe" }
+        nfcWriteDialog = AlertDialog.Builder(this)
+            .setTitle("Write NFC Tag")
+            .setMessage("Hold your phone against a writable NFC tag to link \"$displayLabel\".")
+            .setNegativeButton("Cancel") { _, _ ->
+                cancelNfcWrite()
+            }
+            .setOnCancelListener {
+                cancelNfcWrite()
+            }
+            .create()
+        nfcWriteDialog?.show()
+    }
+
+    private fun cancelNfcWrite() {
+        pendingNfcWriteUri = null
+        disableNfcForegroundDispatch()
+        nfcWriteDialog?.dismiss()
+        nfcWriteDialog = null
+    }
+
+    private fun enableNfcForegroundDispatch(adapter: NfcAdapter) {
+        try {
+            val intent = Intent(this, javaClass).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = PendingIntent.getActivity(this, 0, intent, flags)
+            adapter.enableForegroundDispatch(this, pendingIntent, null, null)
+        } catch (e: Exception) {
+            Log.w("RustRecipesNfc", "enableForegroundDispatch failed", e)
+        }
+    }
+
+    private fun disableNfcForegroundDispatch() {
+        try {
+            NfcAdapter.getDefaultAdapter(this)?.disableForegroundDispatch(this)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun handlePendingNfcWrite(intent: Intent): Boolean {
+        val uriToWrite = pendingNfcWriteUri ?: return false
+        val tag: Tag? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(NfcAdapter.EXTRA_TAG, Tag::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(NfcAdapter.EXTRA_TAG)
+        }
+        if (tag == null) return false
+
+        val message = NdefMessage(arrayOf(NdefRecord.createUri(uriToWrite)))
+        val success = try {
+            val ndef = Ndef.get(tag)
+            if (ndef != null) {
+                ndef.connect()
+                try {
+                    if (!ndef.isWritable) {
+                        false
+                    } else {
+                        ndef.writeNdefMessage(message)
+                        true
+                    }
+                } finally {
+                    ndef.close()
+                }
+            } else {
+                val formatable = NdefFormatable.get(tag)
+                if (formatable != null) {
+                    formatable.connect()
+                    try {
+                        formatable.format(message)
+                        true
+                    } finally {
+                        formatable.close()
+                    }
+                } else {
+                    false
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("RustRecipesNfc", "NFC write failed", e)
+            false
+        }
+
+        cancelNfcWrite()
+        Toast.makeText(
+            this,
+            if (success) "NFC tag written!" else "Could not write NFC tag",
+            Toast.LENGTH_SHORT
+        ).show()
+        return true
     }
 
     @SuppressLint("BatteryLife")

@@ -31,12 +31,34 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- Exact cooking timers, reboot persistence, native voice commands & NFC tags -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.NFC" />
+
     <uses-feature
         android:name="android.hardware.bluetooth_le"
         android:required="false" />
+    <uses-feature
+        android:name="android.hardware.nfc"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
@@ -64,6 +86,26 @@
                     android:scheme="rustrecipes"
                     android:host="auth"
                     android:pathPrefix="/callback" />
+            </intent-filter>
+
+            <!-- Deep-links for recipes, timers & app sections (QR codes, shortcuts, links) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="rustrecipes" android:host="open" />
+                <data android:scheme="rustrecipes" android:host="recipe" />
+                <data android:scheme="rustrecipes" android:host="timer" />
+                <data android:scheme="rustrecipes" android:host="shopping" />
+                <data android:scheme="rustrecipes" android:host="plan" />
+                <data android:scheme="rustrecipes" android:host="combustion" />
+            </intent-filter>
+
+            <!-- NFC NDEF tags pointing to rustrecipes:// URIs -->
+            <intent-filter>
+                <action android:name="android.nfc.action.NDEF_DISCOVERED" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="rustrecipes" />
             </intent-filter>
 
             <!-- Android Share menu target for recipe URLs & CSV files -->
@@ -102,6 +144,16 @@
         <receiver
             android:name=".TimerAlarmReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".TimerBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".CookTrackingService"

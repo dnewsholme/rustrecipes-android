@@ -98,4 +98,56 @@ class ServerUrlValidatorTest {
         assertEquals(true, ServerUrlValidator.shouldUseCacheFallback(isOnline = true, forceOffline = true))
         assertEquals(true, ServerUrlValidator.shouldUseCacheFallback(isOnline = false, forceOffline = true))
     }
+
+    @Test
+    fun resolveDeepLink_handlesAppSchemesAndSameHostUrls() {
+        val base = "https://recipes.example.com"
+        assertEquals(
+            ServerUrlValidator.DeepLinkResult.Route("https://recipes.example.com/recipe/curry"),
+            ServerUrlValidator.resolveDeepLink(base, "rustrecipes://recipe/curry")
+        )
+        assertEquals(
+            ServerUrlValidator.DeepLinkResult.Route("https://recipes.example.com/meal-plan"),
+            ServerUrlValidator.resolveDeepLink(base, "rustrecipes://open?path=%2Fmeal-plan")
+        )
+        assertEquals(
+            ServerUrlValidator.DeepLinkResult.Route("https://recipes.example.com/shopping-list"),
+            ServerUrlValidator.resolveDeepLink(base, "rustrecipes://shopping")
+        )
+        assertEquals(
+            ServerUrlValidator.DeepLinkResult.Route("https://recipes.example.com/meal-plan"),
+            ServerUrlValidator.resolveDeepLink(base, "rustrecipes://plan")
+        )
+        assertEquals(
+            ServerUrlValidator.DeepLinkResult.Route("https://recipes.example.com/combustion"),
+            ServerUrlValidator.resolveDeepLink(base, "rustrecipes://combustion")
+        )
+        assertEquals(
+            ServerUrlValidator.DeepLinkResult.StartTimer(180L, "Tea"),
+            ServerUrlValidator.resolveDeepLink(base, "rustrecipes://timer?seconds=180&label=Tea")
+        )
+        assertEquals(
+            ServerUrlValidator.DeepLinkResult.StartTimer(300L, "Pasta"),
+            ServerUrlValidator.resolveDeepLink(base, "rustrecipes://timer?minutes=5&label=Pasta")
+        )
+        assertEquals(
+            ServerUrlValidator.DeepLinkResult.Route("https://recipes.example.com/recipe/pasta"),
+            ServerUrlValidator.resolveDeepLink(base, "https://recipes.example.com/recipe/pasta")
+        )
+        assertNull(ServerUrlValidator.resolveDeepLink(base, "https://other.example.com/recipe/pasta"))
+        assertNull(ServerUrlValidator.resolveDeepLink(base, "rustrecipes://auth/callback?code=123"))
+    }
+
+    @Test
+    fun resolveSharedTextTarget_opensSameHostDirectlyAndImportsExternal() {
+        val base = "https://recipes.example.com"
+        assertEquals(
+            "https://recipes.example.com/recipe/sourdough",
+            ServerUrlValidator.resolveSharedTextTarget(base, "https://recipes.example.com/recipe/sourdough")
+        )
+        assertEquals(
+            "https://recipes.example.com/?share_url=https%3A%2F%2Fblog.example.com%2Fpie",
+            ServerUrlValidator.resolveSharedTextTarget(base, "https://blog.example.com/pie")
+        )
+    }
 }

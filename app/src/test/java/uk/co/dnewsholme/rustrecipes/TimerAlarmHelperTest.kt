@@ -27,4 +27,20 @@ class TimerAlarmHelperTest {
         assertEquals("Cooking Timer", TimerAlarmHelper.formatCountdownLabel("   "))
         assertEquals("Rest Steak", TimerAlarmHelper.formatCountdownLabel("  Rest Steak  "))
     }
+
+    @Test
+    fun computeExtendedTriggerMs_extendsFutureOrElapsedTrigger() {
+        assertEquals(
+            160_000L,
+            TimerAlarmHelper.computeExtendedTriggerMs(currentTriggerAtMs = 100_000L, nowMs = 50_000L, addSeconds = 60L)
+        )
+        assertEquals(
+            110_000L,
+            TimerAlarmHelper.computeExtendedTriggerMs(currentTriggerAtMs = 20_000L, nowMs = 50_000L, addSeconds = 60L)
+        )
+        assertEquals(
+            51_000L,
+            TimerAlarmHelper.computeExtendedTriggerMs(currentTriggerAtMs = 50_000L, nowMs = 50_000L, addSeconds = 0L)
+        )
+    }
 }

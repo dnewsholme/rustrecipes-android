@@ -42,6 +42,16 @@ class TimerAlarmReceiver : BroadcastReceiver() {
                     TimerAlarmScheduler.repostCountdown(context, timerId, label, triggerAt)
                 }
             }
+            ACTION_TIMER_ADD_MINUTE -> {
+                val addSecs = intent.getLongExtra(EXTRA_ADD_SECONDS, TimerAlarmHelper.ADD_MINUTE_SECONDS)
+                TimerAlarmScheduler.extendBySeconds(context, timerId, label, addSecs)
+                context.sendBroadcast(
+                    Intent(CookTrackingService.BROADCAST_COOK_ACTION).apply {
+                        setPackage(context.packageName)
+                        putExtra(CookTrackingService.EXTRA_UI_ACTION, "timerExtend:$timerId:$addSecs")
+                    }
+                )
+            }
             ACTION_TIMER_FIRED -> {
                 TimerAlarmScheduler.cancelNotification(context, timerId)
                 TimerAlarmScheduler.clearScheduleMeta(context, timerId)
@@ -59,9 +69,11 @@ class TimerAlarmReceiver : BroadcastReceiver() {
         const val ACTION_TIMER_FIRED = "uk.co.dnewsholme.rustrecipes.TIMER_FIRED"
         const val ACTION_TIMER_CANCEL = "uk.co.dnewsholme.rustrecipes.TIMER_CANCEL"
         const val ACTION_TIMER_MUTE = "uk.co.dnewsholme.rustrecipes.TIMER_MUTE"
+        const val ACTION_TIMER_ADD_MINUTE = "uk.co.dnewsholme.rustrecipes.TIMER_ADD_MINUTE"
         const val EXTRA_TIMER_ID = "timer_id"
         const val EXTRA_LABEL = "timer_label"
         const val EXTRA_TRIGGER_AT = "timer_trigger_at"
+        const val EXTRA_ADD_SECONDS = "timer_add_seconds"
     }
 }
 
@@ -165,18 +177,72 @@ object TimerAlarmScheduler {
         mutePrefs(context).edit().remove("muted_$timerId").apply()
     }
 
+    private const val KEY_ACTIVE_TIMER_IDS = "active_timer_ids"
+
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+        } else {
+            true
+        }
+    }
+
     private fun saveScheduleMeta(context: Context, timerId: String, label: String, triggerAtMs: Long) {
-        mutePrefs(context).edit()
+        val prefs = mutePrefs(context)
+        val ids = HashSet(prefs.getStringSet(KEY_ACTIVE_TIMER_IDS, emptySet()).orEmpty())
+        ids.add(timerId)
+        prefs.edit()
+            .putStringSet(KEY_ACTIVE_TIMER_IDS, ids)
             .putLong("trigger_at_$timerId", triggerAtMs)
             .putString("label_$timerId", label)
             .apply()
     }
 
     fun clearScheduleMeta(context: Context, timerId: String) {
-        mutePrefs(context).edit()
+        val prefs = mutePrefs(context)
+        val ids = HashSet(prefs.getStringSet(KEY_ACTIVE_TIMER_IDS, emptySet()).orEmpty())
+        ids.remove(timerId)
+        prefs.edit()
+            .putStringSet(KEY_ACTIVE_TIMER_IDS, ids)
             .remove("trigger_at_$timerId")
             .remove("label_$timerId")
             .apply()
+    }
+
+    fun extendBySeconds(context: Context, timerId: String, label: String, addSeconds: Long) {
+        val safeId = timerId.trim().ifBlank { return }
+        val prefs = mutePrefs(context)
+        val now = System.currentTimeMillis()
+        val currentTrigger = prefs.getLong("trigger_at_$safeId", now)
+        val newTriggerAt = TimerAlarmHelper.computeExtendedTriggerMs(currentTrigger, now, addSeconds)
+        val remainingSecs = ((newTriggerAt - now) / 1000L).coerceAtLeast(1L)
+        schedule(context, safeId, label, remainingSecs)
+    }
+
+    fun rescheduleAllFromPrefs(context: Context) {
+        val prefs = mutePrefs(context)
+        val ids = HashSet(prefs.getStringSet(KEY_ACTIVE_TIMER_IDS, emptySet()).orEmpty())
+        val now = System.currentTimeMillis()
+        for (id in ids) {
+            val triggerAt = prefs.getLong("trigger_at_$id", 0L)
+            val label = TimerAlarmHelper.formatCountdownLabel(prefs.getString("label_$id", "").orEmpty())
+            when {
+                triggerAt <= 0L -> clearScheduleMeta(context, id)
+                triggerAt > now -> {
+                    val remSecs = ((triggerAt - now) / 1000L).coerceAtLeast(1L)
+                    schedule(context, id, label, remSecs)
+                }
+                else -> {
+                    clearScheduleMeta(context, id)
+                    if (isMuted(context, id)) {
+                        clearMuted(context, id)
+                        postSilentFinished(context, id, label)
+                    } else {
+                        CookTrackingService.triggerAlarm(context, "Timer Finished", "$label is done!")
+                    }
+                }
+            }
+        }
     }
 
     fun setMutedAndRepost(context: Context, timerId: String, muted: Boolean) {
@@ -261,6 +327,17 @@ object TimerAlarmScheduler {
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val addMinuteIntent = PendingIntent.getBroadcast(
+            context,
+            notifId + 30_000,
+            Intent(context, TimerAlarmReceiver::class.java).apply {
+                action = TimerAlarmReceiver.ACTION_TIMER_ADD_MINUTE
+                putExtra(TimerAlarmReceiver.EXTRA_TIMER_ID, timerId)
+                putExtra(TimerAlarmReceiver.EXTRA_LABEL, label)
+                putExtra(TimerAlarmReceiver.EXTRA_ADD_SECONDS, TimerAlarmHelper.ADD_MINUTE_SECONDS)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
 
         val remainingMs = (triggerAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
         val elapsedBase = SystemClock.elapsedRealtime() + remainingMs
@@ -287,7 +364,7 @@ object TimerAlarmScheduler {
             .setShowWhen(true)
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
-            .addAction(Notification.Action.Builder(null, "Cancel", cancelIntent).build())
+            .addAction(Notification.Action.Builder(null, "+1m", addMinuteIntent).build())
             .addAction(
                 Notification.Action.Builder(
                     null,
@@ -295,6 +372,7 @@ object TimerAlarmScheduler {
                     muteIntent
                 ).build()
             )
+            .addAction(Notification.Action.Builder(null, "Cancel", cancelIntent).build())
 
         if (Build.VERSION.SDK_INT >= 36) {
             // Android 16+ promoted ongoing (Live Update) notification: status bar chip with countdown

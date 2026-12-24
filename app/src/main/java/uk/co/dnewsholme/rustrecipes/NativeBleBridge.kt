@@ -51,7 +51,16 @@ class NativeBleBridge(
     private val onHasSavedBiometricLogin: () -> Boolean,
     private val onPromptBiometricLogin: () -> Unit,
     private val onSetBiometricToken: (String, String) -> Boolean,
-    private val onGetBiometricTokenId: () -> String
+    private val onGetBiometricTokenId: () -> String,
+    private val onCanScheduleExactAlarms: () -> Boolean,
+    private val onRequestExactAlarmPermission: () -> Unit,
+    private val onIsNativeVoiceAvailable: () -> Boolean,
+    private val onStartVoiceCommands: () -> Boolean,
+    private val onStopVoiceCommands: () -> Unit,
+    private val onSpeakText: (String) -> Unit,
+    private val onStopSpeaking: () -> Unit,
+    private val onCanWriteNfc: () -> Boolean,
+    private val onWriteNfcUri: (String, String) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val btManager = context.getSystemService(BluetoothManager::class.java)
@@ -169,6 +178,43 @@ class NativeBleBridge(
     }
 
     @JavascriptInterface
+    fun canScheduleExactAlarms(): Boolean = onCanScheduleExactAlarms()
+
+    @JavascriptInterface
+    fun requestExactAlarmPermission() {
+        mainHandler.post { onRequestExactAlarmPermission() }
+    }
+
+    @JavascriptInterface
+    fun isNativeVoiceAvailable(): Boolean = onIsNativeVoiceAvailable()
+
+    @JavascriptInterface
+    fun startVoiceCommands(): Boolean = onStartVoiceCommands()
+
+    @JavascriptInterface
+    fun stopVoiceCommands() {
+        mainHandler.post { onStopVoiceCommands() }
+    }
+
+    @JavascriptInterface
+    fun speakText(text: String) {
+        mainHandler.post { onSpeakText(text) }
+    }
+
+    @JavascriptInterface
+    fun stopSpeaking() {
+        mainHandler.post { onStopSpeaking() }
+    }
+
+    @JavascriptInterface
+    fun canWriteNfc(): Boolean = onCanWriteNfc()
+
+    @JavascriptInterface
+    fun writeNfcUri(uri: String, label: String) {
+        mainHandler.post { onWriteNfcUri(uri, label) }
+    }
+
+    @JavascriptInterface
     fun setSystemBarTheme(bgHex: String, isLight: Boolean) {
         mainHandler.post { onSystemBarThemeChanged(bgHex, isLight) }
     }
@@ -246,6 +292,23 @@ class NativeBleBridge(
         emit(JSONObject().apply {
             put("type", "volumeKey")
             put("direction", direction)
+        })
+    }
+
+    fun emitVoiceCommand(command: String, transcript: String, minutes: Int? = null) {
+        emit(JSONObject().apply {
+            put("type", "voiceCommand")
+            put("command", command)
+            put("transcript", transcript)
+            if (minutes != null) put("minutes", minutes)
+        })
+    }
+
+    fun emitVoiceState(listening: Boolean, error: String? = null) {
+        emit(JSONObject().apply {
+            put("type", "voiceState")
+            put("listening", listening)
+            if (!error.isNullOrBlank()) put("error", error)
         })
     }
 

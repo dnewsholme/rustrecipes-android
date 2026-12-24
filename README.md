@@ -36,12 +36,12 @@ Because the app loads your live RustRecipes server, UI improvements and recipe f
 
 - **Reliable Native Bluetooth (Combustion Probe):** Uses Android's native `BluetoothLeScanner` and `BluetoothGatt` stack instead of Chromium Web Bluetooth (fixing Android 17 Web Bluetooth GATT hangs).
 - **Live Cook Tracking & Lock-Screen Controls:** Ongoing foreground service with Android 16/17 Live Update status bar chips, multi-segment `Cook → Rest` progress, **Mark Pulled** / **Stop** actions, Wear OS actions, and a **2×1 home screen widget**.
-- **Screen-Off Cooking Timers:** `AlarmManager`-backed countdowns with themed amber notifications, big at-a-glance timer text, **Mute** / **Cancel** buttons, and looping alarms with **Snooze 2m**.
-- **Hands-Free Cook Mode:** Keeps your screen awake, supports **Volume Up / Down** buttons to flip steps, and provides haptic feedback.
+- **Screen-Off Cooking Timers:** `AlarmManager`-backed exact countdowns (`SCHEDULE_EXACT_ALARM` + reboot persistence via `BOOT_COMPLETED`) with themed amber notifications, big at-a-glance timer text, **`+1m`**, **Mute**, and **Cancel** buttons, and looping alarms with **Snooze 2m**.
+- **Hands-Free Cook Mode:** Keeps your screen awake, supports **Volume Up / Down** buttons to flip steps, native **SpeechRecognizer** voice commands (`"next"`, `"previous"`, `"repeat"`, `"timer 5 minutes"`), **Text-to-Speech** read-aloud, and haptic feedback.
 - **Offline Recipes & Background Sync:** Browse cached recipes and meal plans offline, queue changes for automatic sync, and refresh cache periodically in the background via WorkManager (**Settings → Android App**).
 - **Biometric & Passkey Login:** Supports passkeys via Chrome Custom Tabs (`?mobile=1`) and logout-safe **Biometric Sign-In** backed by revocable API tokens.
-- **Share, Camera & Print:** Share recipe URLs, `.csv` probe logs, or photos straight into RustRecipes, snap recipe photos with the camera, and print/export PDFs via Android's print dialog.
-- **Built-In Update Checker:** Checks GitHub Releases for newer APKs and lets you install updates from inside the app.
+- **Deep-Links, NFC Tags, Share, Camera & Print:** Open `rustrecipes://` links (recipes, timers, shopping list, meal plan, probe) and own-server URLs directly in the app, write/tap **NFC recipe tags**, share recipe URLs / `.csv` probe logs / photos straight into RustRecipes, snap recipe photos with the camera, and print/export PDFs via Android's print dialog.
+- **Predictive Back & Built-In Update Checker:** Smooth Android predictive back gestures, plus in-app GitHub Releases update checking and installation.
 
 ---
 
@@ -101,6 +101,15 @@ interface RustRecipesNativeBle {
   scheduleTimer(timerId: string, label: string, durationSeconds: number): void;
   cancelTimer(timerId: string): void;
   setTimerMuted(timerId: string, muted: boolean): void;
+  canScheduleExactAlarms(): boolean;
+  requestExactAlarmPermission(): void;
+  isNativeVoiceAvailable(): boolean;
+  startVoiceCommands(): boolean;
+  stopVoiceCommands(): void;
+  speakText(text: string): void;
+  stopSpeaking(): void;
+  canWriteNfc(): boolean;
+  writeNfcUri(uri: string, label: string): void;
   setSystemBarTheme(bgHex: string, isLight: boolean): void;
   canUseBiometric(): boolean;
   isBiometricLockEnabled(): boolean;
