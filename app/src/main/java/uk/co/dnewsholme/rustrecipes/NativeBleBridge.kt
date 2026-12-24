@@ -38,7 +38,9 @@ class NativeBleBridge(
     private val onChangeServerRequested: () -> Unit,
     private val onCheckUpdateRequested: () -> Unit,
     private val onKeepScreenOnChanged: (Boolean) -> Unit,
-    private val onBatteryExemptionRequested: () -> Unit
+    private val onBatteryExemptionRequested: () -> Unit,
+    private val onVibrateRequested: (Long) -> Unit,
+    private val onVolumeNavChanged: (Boolean) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val btManager = context.getSystemService(BluetoothManager::class.java)
@@ -91,10 +93,37 @@ class NativeBleBridge(
         CookTrackingService.triggerAlarm(context, title, message)
     }
 
+    @JavascriptInterface
+    fun vibrate(durationMs: Long) {
+        val clamped = durationMs.coerceIn(10L, 500L)
+        mainHandler.post { onVibrateRequested(clamped) }
+    }
+
+    @JavascriptInterface
+    fun setVolumeNavEnabled(enabled: Boolean) {
+        mainHandler.post { onVolumeNavChanged(enabled) }
+    }
+
     fun emitUiAction(action: String) {
         emit(JSONObject().apply {
             put("type", "uiAction")
             put("action", action)
+        })
+    }
+
+    fun emitVolumeKey(direction: String) {
+        emit(JSONObject().apply {
+            put("type", "volumeKey")
+            put("direction", direction)
+        })
+    }
+
+    private fun emitDiag(level: String, op: String, detail: String) {
+        emit(JSONObject().apply {
+            put("type", "diag")
+            put("level", level)
+            put("op", op)
+            put("detail", detail)
         })
     }
 
@@ -192,8 +221,10 @@ class NativeBleBridge(
         cancelReconnect()
         closeGattOnly()
         try {
+            emitDiag("info", "native-gatt-connect", "connecting to $deviceAddress")
             gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         } catch (e: SecurityException) {
+            emitDiag("error", "native-gatt-connect", "missing BLUETOOTH_CONNECT permission")
             emitError("Bluetooth connect permission required")
             mainHandler.post { requestPermissions() }
         }
@@ -343,12 +374,14 @@ class NativeBleBridge(
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 reconnectAttempts = 0
                 cancelReconnect()
+                emitDiag("info", "native-gatt-state", "connected ${g.device.address}")
                 emit(JSONObject().apply {
                     put("type", "connected")
                     put("deviceId", g.device.address)
                 })
                 g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                emitDiag("warn", "native-gatt-state", "disconnected ${g.device.address} (status=$status)")
                 emit(JSONObject().apply {
                     put("type", "disconnected")
                     put("deviceId", g.device.address)
@@ -358,6 +391,7 @@ class NativeBleBridge(
                 if (!manualDisconnect && addr != null && reconnectAttempts < 5) {
                     reconnectAttempts++
                     val delayMs = minOf(10_000L, reconnectAttempts * 2_000L)
+                    emitDiag("info", "native-gatt-reconnect", "attempt $reconnectAttempts/5 in ${delayMs}ms")
                     val task = Runnable {
                         if (!manualDisconnect && lastAddress == addr) {
                             try {
@@ -390,6 +424,7 @@ class NativeBleBridge(
                     })
                 }
             }
+            emitDiag("info", "native-services", "discovered ${services.length()} services (status=$status)")
             emit(JSONObject().apply {
                 put("type", "servicesDiscovered")
                 put("status", status)
@@ -438,6 +473,7 @@ class NativeBleBridge(
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
+            emitDiag(if (status == BluetoothGatt.GATT_SUCCESS) "info" else "warn", "native-write", "${characteristic.uuid} status=$status")
             emit(JSONObject().apply {
                 put("type", "write")
                 put("serviceUuid", characteristic.service.uuid.toString())

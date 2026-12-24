@@ -170,6 +170,10 @@ class CookTrackingService : Service() {
             .setCategory(Notification.CATEGORY_ALARM)
             .setAutoCancel(true)
             .addAction(Notification.Action.Builder(null, "Mute", muteIntent).build())
+            .extend(
+                Notification.WearableExtender()
+                    .addAction(Notification.Action.Builder(null, "Mute", muteIntent).build())
+            )
             .build()
         getSystemService(NotificationManager::class.java).notify(ALARM_NOTIFICATION_ID, notif)
     }
@@ -228,6 +232,13 @@ class CookTrackingService : Service() {
             .setCategory(Notification.CATEGORY_PROGRESS)
             .addAction(Notification.Action.Builder(null, "Mark Pulled", markPulledIntent).build())
             .addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
+            .extend(
+                Notification.WearableExtender()
+                    .setContentIcon(R.drawable.ic_stat_probe)
+                    .setHintHideIcon(false)
+                    .addAction(Notification.Action.Builder(null, "Mark Pulled", markPulledIntent).build())
+                    .addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
+            )
 
         if (etaSeconds > 0) {
             builder.setWhen(System.currentTimeMillis() + etaSeconds * 1000L)

@@ -13,9 +13,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.text.InputType
 import android.util.Base64
+import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -41,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var bleBridge: NativeBleBridge
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
+    private var volumeNavEnabled = false
 
     private val cookActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -107,7 +112,9 @@ class MainActivity : AppCompatActivity() {
                 if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             },
-            onBatteryExemptionRequested = ::requestBatteryOptimizationExemption
+            onBatteryExemptionRequested = ::requestBatteryOptimizationExemption,
+            onVibrateRequested = ::performHaptic,
+            onVolumeNavChanged = { enabled -> volumeNavEnabled = enabled }
         )
         ContextCompat.registerReceiver(
             this,
@@ -163,6 +170,37 @@ class MainActivity : AppCompatActivity() {
         val savedUrl = prefs.getString(KEY_SERVER_URL, null) ?: return
         if (!handleAuthCallbackIntent(savedUrl, intent) && !handleOpenPathIntent(savedUrl, intent)) {
             handleShareIntent(savedUrl, intent)
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (volumeNavEnabled) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    bleBridge.emitVolumeKey("up")
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    bleBridge.emitVolumeKey("down")
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private fun performHaptic(durationMs: Long) {
+        try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Vibrator::class.java)
+            }
+            vibrator?.vibrate(
+                VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
+            )
+        } catch (_: Exception) {
         }
     }
 
@@ -241,7 +279,7 @@ class MainActivity : AppCompatActivity() {
                         put("dataBase64", b64)
                     }
                     webView.evaluateJavascript(
-                        "window.__rrNativeBleEvent && window.__rrNativeBleEvent($payload);",
+                        "window.__rrPendingSharedFile = $payload; window.__rrNativeBleEvent && window.__rrNativeBleEvent($payload);",
                         null
                     )
                 }, 1500L)
