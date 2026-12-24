@@ -157,6 +157,18 @@ class NativeBleBridge(
     }
 
     @JavascriptInterface
+    fun setTimerMuted(timerId: String, muted: Boolean) {
+        android.util.Log.i("RustRecipesTimer", "bridge setTimerMuted id=$timerId muted=$muted")
+        mainHandler.post {
+            try {
+                TimerAlarmScheduler.setMutedAndRepost(context, timerId, muted)
+            } catch (e: Exception) {
+                android.util.Log.e("RustRecipesTimer", "setTimerMuted failed", e)
+            }
+        }
+    }
+
+    @JavascriptInterface
     fun setSystemBarTheme(bgHex: String, isLight: Boolean) {
         mainHandler.post { onSystemBarThemeChanged(bgHex, isLight) }
     }

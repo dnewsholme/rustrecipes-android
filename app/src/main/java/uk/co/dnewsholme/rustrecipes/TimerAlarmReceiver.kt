@@ -9,6 +9,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
+import android.widget.RemoteViews
 
 /**
  * BroadcastReceiver backed by AlarmManager so cooking timers keep counting down
@@ -41,6 +43,7 @@ class TimerAlarmReceiver : BroadcastReceiver() {
             }
             ACTION_TIMER_FIRED -> {
                 TimerAlarmScheduler.cancelNotification(context, timerId)
+                TimerAlarmScheduler.clearScheduleMeta(context, timerId)
                 if (TimerAlarmScheduler.isMuted(context, timerId)) {
                     TimerAlarmScheduler.clearMuted(context, timerId)
                     TimerAlarmScheduler.postSilentFinished(context, timerId, label)
@@ -117,6 +120,7 @@ object TimerAlarmScheduler {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, alarmIntent)
         }
 
+        saveScheduleMeta(context, safeId, safeLabel, triggerAtMs)
         postCountdownNotification(context, safeId, safeLabel, triggerAtMs, reqCode)
     }
 
@@ -138,6 +142,7 @@ object TimerAlarmScheduler {
             alarmIntent.cancel()
         }
         cancelNotification(context, safeId)
+        clearScheduleMeta(context, safeId)
     }
 
     fun cancelNotification(context: Context, timerId: String) {
@@ -157,6 +162,31 @@ object TimerAlarmScheduler {
 
     fun clearMuted(context: Context, timerId: String) {
         mutePrefs(context).edit().remove("muted_$timerId").apply()
+    }
+
+    private fun saveScheduleMeta(context: Context, timerId: String, label: String, triggerAtMs: Long) {
+        mutePrefs(context).edit()
+            .putLong("trigger_at_$timerId", triggerAtMs)
+            .putString("label_$timerId", label)
+            .apply()
+    }
+
+    fun clearScheduleMeta(context: Context, timerId: String) {
+        mutePrefs(context).edit()
+            .remove("trigger_at_$timerId")
+            .remove("label_$timerId")
+            .apply()
+    }
+
+    fun setMutedAndRepost(context: Context, timerId: String, muted: Boolean) {
+        val safeId = timerId.trim().ifBlank { return }
+        setMuted(context, safeId, muted)
+        val prefs = mutePrefs(context)
+        val triggerAt = prefs.getLong("trigger_at_$safeId", 0L)
+        if (triggerAt > System.currentTimeMillis()) {
+            val label = TimerAlarmHelper.formatCountdownLabel(prefs.getString("label_$safeId", "").orEmpty())
+            repostCountdown(context, safeId, label, triggerAt)
+        }
     }
 
     fun repostCountdown(context: Context, timerId: String, label: String, triggerAtMs: Long) {
@@ -230,10 +260,21 @@ object TimerAlarmScheduler {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val remainingMs = (triggerAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        val elapsedBase = SystemClock.elapsedRealtime() + remainingMs
+        val customView = RemoteViews(context.packageName, R.layout.notification_timer).apply {
+            setTextViewText(R.id.timer_label, if (muted) "$label • Muted" else label)
+            setChronometer(R.id.timer_chronometer, elapsedBase, null, true)
+            setChronometerCountDown(R.id.timer_chronometer, true)
+        }
+
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_probe)
             .setContentTitle(label)
-            .setContentText(if (muted) "Cooking timer running (alarm muted)" else "Cooking timer running")
+            .setContentText(if (muted) "Muted" else "Cooking timer")
+            .setCustomContentView(customView)
+            .setCustomBigContentView(customView)
+            .setStyle(Notification.DecoratedCustomViewStyle())
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
