@@ -27,6 +27,23 @@ class ServerUrlValidatorTest {
     }
 
     @Test
+    fun buildRouteUrl_appendsPathsSafely() {
+        assertEquals(
+            "https://recipes.example.com/combustion",
+            ServerUrlValidator.buildRouteUrl("https://recipes.example.com/", "/combustion")
+        )
+        assertEquals(
+            "https://recipes.example.com/shopping-list",
+            ServerUrlValidator.buildRouteUrl("https://recipes.example.com", "shopping-list")
+        )
+        assertEquals(
+            "https://recipes.example.com",
+            ServerUrlValidator.buildRouteUrl("https://recipes.example.com/", "/")
+        )
+        assertNull(ServerUrlValidator.buildRouteUrl("http://insecure.example", "/combustion"))
+    }
+
+    @Test
     fun buildShareTargetUrl_encodesSharedText() {
         assertEquals(
             "https://recipes.example.com/?share_url=https%3A%2F%2Fexample.com%2Frecipe%3Fa%3D1%26b%3D2",
@@ -37,5 +54,14 @@ class ServerUrlValidatorTest {
         )
         assertNull(ServerUrlValidator.buildShareTargetUrl("http://bad.example", "https://example.com"))
         assertNull(ServerUrlValidator.buildShareTargetUrl("https://recipes.example.com", "   "))
+    }
+
+    @Test
+    fun classifyShareMime_detectsUrlCsvAndImage() {
+        assertEquals(ServerUrlValidator.ShareKind.URL, ServerUrlValidator.classifyShareMime("text/plain"))
+        assertEquals(ServerUrlValidator.ShareKind.CSV, ServerUrlValidator.classifyShareMime("text/csv"))
+        assertEquals(ServerUrlValidator.ShareKind.CSV, ServerUrlValidator.classifyShareMime("application/csv"))
+        assertEquals(ServerUrlValidator.ShareKind.IMAGE, ServerUrlValidator.classifyShareMime("image/jpeg"))
+        assertEquals(ServerUrlValidator.ShareKind.UNKNOWN, ServerUrlValidator.classifyShareMime("application/pdf"))
     }
 }

@@ -8,28 +8,49 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Color
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.content.ContextCompat
 
 /**
  * Foreground service keeping native BluetoothGatt cooking sessions alive with the screen off.
- * On Android 16+ (API 36), opts into Live Updates (promoted ongoing notifications) with a
- * status bar pill showing live core temp / predicted ETA and a ProgressStyle cook progress bar.
+ * On Android 16+ (API 36), uses multi-segment Notification.ProgressStyle (Cook -> Rest)
+ * promoted Live Updates with a status bar pill showing live core temp / predicted ETA,
+ * plus Mark Pulled & Mute Alarm actions and a dedicated high-priority alarm channel.
  */
 class CookTrackingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        ensureChannel()
+        ensureChannels()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                CookWidgetProvider.clear(this)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_MARK_PULLED -> {
+                broadcastUiAction("markPulled")
+                return START_STICKY
+            }
+            ACTION_MUTE_ALARM -> {
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.cancel(ALARM_NOTIFICATION_ID)
+                broadcastUiAction("muteAlarm")
+                return START_STICKY
+            }
+            ACTION_ALARM -> {
+                val title = intent.getStringExtra(EXTRA_TITLE) ?: "Cook Alert"
+                val message = intent.getStringExtra(EXTRA_MESSAGE) ?: "Target temperature reached!"
+                postAlarmNotification(title, message)
+                return START_STICKY
             }
             ACTION_UPDATE, ACTION_START -> {
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: "Live Combustion Cook"
@@ -50,6 +71,14 @@ class CookTrackingService : Service() {
                     etaSeconds = etaSeconds,
                     stage = stage
                 )
+                CookWidgetProvider.update(
+                    context = this,
+                    title = title,
+                    coreC = coreC,
+                    targetC = targetC,
+                    etaSeconds = etaSeconds,
+                    stage = stage
+                )
                 if (intent.action == ACTION_START) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         startForeground(
@@ -61,8 +90,7 @@ class CookTrackingService : Service() {
                         startForeground(NOTIFICATION_ID, notification)
                     }
                 } else {
-                    val nm = getSystemService(NotificationManager::class.java)
-                    nm.notify(NOTIFICATION_ID, notification)
+                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
                 }
             }
         }
@@ -71,19 +99,79 @@ class CookTrackingService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun ensureChannel() {
+    private fun broadcastUiAction(action: String) {
+        sendBroadcast(
+            Intent(BROADCAST_COOK_ACTION).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_UI_ACTION, action)
+            }
+        )
+    }
+
+    private fun ensureChannels() {
         val nm = getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.cook_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.cook_channel_desc)
-                setShowBadge(false)
-            }
-            nm.createNotificationChannel(channel)
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.cook_channel_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = getString(R.string.cook_channel_desc)
+                    setShowBadge(false)
+                }
+            )
         }
+        if (nm.getNotificationChannel(ALARM_CHANNEL_ID) == null) {
+            val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    ALARM_CHANNEL_ID,
+                    getString(R.string.alarm_channel_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = getString(R.string.alarm_channel_desc)
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 450, 200, 450, 200, 650)
+                    setSound(
+                        alarmSound,
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                }
+            )
+        }
+    }
+
+    private fun postAlarmNotification(title: String, message: String) {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            10,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_PATH, "/combustion")
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val muteIntent = PendingIntent.getService(
+            this,
+            11,
+            Intent(this, CookTrackingService::class.java).apply { action = ACTION_MUTE_ALARM },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notif = Notification.Builder(this, ALARM_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_probe)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setContentIntent(openIntent)
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setAutoCancel(true)
+            .addAction(Notification.Action.Builder(null, "Mute", muteIntent).build())
+            .build()
+        getSystemService(NotificationManager::class.java).notify(ALARM_NOTIFICATION_ID, notif)
     }
 
     private fun buildNotification(
@@ -101,24 +189,28 @@ class CookTrackingService : Service() {
             0,
             Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_PATH, "/combustion")
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val etaSecondsVal = etaSeconds
-        val shortChip = CookNotificationFormatter.formatShortChip(coreC, etaSecondsVal)
+        val shortChip = CookNotificationFormatter.formatShortChip(coreC, etaSeconds)
         val contentText = CookNotificationFormatter.formatDetailText(
             coreC = coreC,
             surfaceC = surfaceC,
             ambientC = ambientC,
             targetC = targetC,
-            etaSeconds = etaSecondsVal,
+            etaSeconds = etaSeconds,
             stage = stage
         )
+        val segments = CookNotificationFormatter.computeSegments(coreC, startC, targetC, stage)
 
-        val progressMax = 100
-        val progressVal = CookNotificationFormatter.computeProgress(coreC, startC, targetC)
-
+        val markPulledIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, CookTrackingService::class.java).apply { action = ACTION_MARK_PULLED },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val stopIntent = PendingIntent.getService(
             this,
             1,
@@ -134,6 +226,7 @@ class CookTrackingService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_PROGRESS)
+            .addAction(Notification.Action.Builder(null, "Mark Pulled", markPulledIntent).build())
             .addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
 
         if (etaSeconds > 0) {
@@ -144,17 +237,20 @@ class CookTrackingService : Service() {
         }
 
         if (Build.VERSION.SDK_INT >= 36) {
-            // Android 16+ Live Updates (promoted ongoing notification chip + ProgressStyle bar)
+            // Android 16+ multi-segment Live Updates pill (Cook 80% amber -> Rest 20% green)
             val progressStyle = Notification.ProgressStyle()
-                .setProgress(progressVal)
+                .setProgress(segments.totalProgress)
                 .setProgressSegments(
-                    listOf(Notification.ProgressStyle.Segment(progressMax))
+                    listOf(
+                        Notification.ProgressStyle.Segment(80).setColor(Color.parseColor("#F59E0B")),
+                        Notification.ProgressStyle.Segment(20).setColor(Color.parseColor("#10B981"))
+                    )
                 )
             builder.setStyle(progressStyle)
             builder.setShortCriticalText(shortChip)
             builder.extras.putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
-        } else if (progressVal > 0) {
-            builder.setProgress(progressMax, progressVal, false)
+        } else if (segments.totalProgress > 0) {
+            builder.setProgress(100, segments.totalProgress, false)
         }
 
         return builder.build()
@@ -162,14 +258,24 @@ class CookTrackingService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "rustrecipes_live_cook"
+        private const val ALARM_CHANNEL_ID = "rustrecipes_cook_alarm"
         private const val NOTIFICATION_ID = 4201
+        private const val ALARM_NOTIFICATION_ID = 4202
         private const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
+
+        const val BROADCAST_COOK_ACTION = "uk.co.dnewsholme.rustrecipes.COOK_UI_ACTION"
+        const val EXTRA_UI_ACTION = "ui_action"
+        const val EXTRA_OPEN_PATH = "open_path"
 
         private const val ACTION_START = "uk.co.dnewsholme.rustrecipes.COOK_START"
         private const val ACTION_UPDATE = "uk.co.dnewsholme.rustrecipes.COOK_UPDATE"
         private const val ACTION_STOP = "uk.co.dnewsholme.rustrecipes.COOK_STOP"
+        private const val ACTION_ALARM = "uk.co.dnewsholme.rustrecipes.COOK_ALARM"
+        private const val ACTION_MARK_PULLED = "uk.co.dnewsholme.rustrecipes.COOK_MARK_PULLED"
+        private const val ACTION_MUTE_ALARM = "uk.co.dnewsholme.rustrecipes.COOK_MUTE_ALARM"
 
         private const val EXTRA_TITLE = "title"
+        private const val EXTRA_MESSAGE = "message"
         private const val EXTRA_CORE_C = "core_c"
         private const val EXTRA_SURFACE_C = "surface_c"
         private const val EXTRA_AMBIENT_C = "ambient_c"
@@ -206,6 +312,14 @@ class CookTrackingService : Service() {
             } else {
                 context.startService(intent)
             }
+        }
+
+        fun triggerAlarm(context: Context, title: String, message: String) {
+            context.startService(Intent(context, CookTrackingService::class.java).apply {
+                action = ACTION_ALARM
+                putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_MESSAGE, message)
+            })
         }
 
         fun stop(context: Context) {

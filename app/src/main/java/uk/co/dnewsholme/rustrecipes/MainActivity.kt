@@ -3,14 +3,21 @@ package uk.co.dnewsholme.rustrecipes
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.text.InputType
+import android.util.Base64
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -34,6 +41,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var bleBridge: NativeBleBridge
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
+
+    private val cookActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.getStringExtra(CookTrackingService.EXTRA_UI_ACTION) ?: return
+            bleBridge.emitUiAction(action)
+        }
+    }
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -88,7 +102,18 @@ class MainActivity : AppCompatActivity() {
             webView = webView,
             requestPermissions = ::requestBleAndNotificationPermissions,
             onChangeServerRequested = { showServerUrlDialog(canCancel = true) },
-            onCheckUpdateRequested = { UpdateChecker.check(this, silentIfUpToDate = false) }
+            onCheckUpdateRequested = { UpdateChecker.check(this, silentIfUpToDate = false) },
+            onKeepScreenOnChanged = { enabled ->
+                if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            },
+            onBatteryExemptionRequested = ::requestBatteryOptimizationExemption
+        )
+        ContextCompat.registerReceiver(
+            this,
+            cookActionReceiver,
+            IntentFilter(CookTrackingService.BROADCAST_COOK_ACTION),
+            ContextCompat.RECEIVER_NOT_EXPORTED
         )
         webView.addJavascriptInterface(bleBridge, "RustRecipesNativeBle")
 
@@ -136,21 +161,35 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val savedUrl = prefs.getString(KEY_SERVER_URL, null) ?: return
-        if (!handleAuthCallbackIntent(savedUrl, intent)) {
+        if (!handleAuthCallbackIntent(savedUrl, intent) && !handleOpenPathIntent(savedUrl, intent)) {
             handleShareIntent(savedUrl, intent)
         }
     }
 
     override fun onDestroy() {
+        try {
+            unregisterReceiver(cookActionReceiver)
+        } catch (_: Exception) {
+        }
         bleBridge.cleanup()
         webView.destroy()
         super.onDestroy()
     }
 
     private fun loadInitialUrl(serverUrl: String, intent: Intent?) {
-        if (!handleAuthCallbackIntent(serverUrl, intent) && !handleShareIntent(serverUrl, intent)) {
+        if (!handleAuthCallbackIntent(serverUrl, intent) &&
+            !handleOpenPathIntent(serverUrl, intent) &&
+            !handleShareIntent(serverUrl, intent)
+        ) {
             webView.loadUrl(serverUrl)
         }
+    }
+
+    private fun handleOpenPathIntent(serverUrl: String, intent: Intent?): Boolean {
+        val openPath = intent?.getStringExtra(CookTrackingService.EXTRA_OPEN_PATH) ?: return false
+        val url = ServerUrlValidator.buildRouteUrl(serverUrl, openPath) ?: return false
+        webView.loadUrl(url)
+        return true
     }
 
     private fun handleAuthCallbackIntent(serverUrl: String, intent: Intent?): Boolean {
@@ -169,10 +208,65 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleShareIntent(serverUrl: String, intent: Intent?): Boolean {
         if (intent?.action != Intent.ACTION_SEND) return false
-        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return false
-        val target = ServerUrlValidator.buildShareTargetUrl(serverUrl, sharedText) ?: return false
-        webView.loadUrl(target)
-        return true
+        val kind = ServerUrlValidator.classifyShareMime(intent.type)
+        if (kind == ServerUrlValidator.ShareKind.URL) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return false
+            val target = ServerUrlValidator.buildShareTargetUrl(serverUrl, sharedText) ?: return false
+            webView.loadUrl(target)
+            return true
+        }
+        val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+        if (streamUri != null && (kind == ServerUrlValidator.ShareKind.CSV || kind == ServerUrlValidator.ShareKind.IMAGE)) {
+            val bytes = try {
+                contentResolver.openInputStream(streamUri)?.use { it.readBytes() }
+            } catch (_: Exception) {
+                null
+            }
+            if (bytes != null) {
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                val mime = intent.type ?: if (kind == ServerUrlValidator.ShareKind.CSV) "text/csv" else "image/jpeg"
+                val dest = if (kind == ServerUrlValidator.ShareKind.CSV) "/combustion" else "/"
+                val url = ServerUrlValidator.buildRouteUrl(serverUrl, dest) ?: serverUrl
+                webView.loadUrl(url)
+                webView.postDelayed({
+                    val payload = org.json.JSONObject().apply {
+                        put("type", "sharedFile")
+                        put("kind", kind.name.lowercase())
+                        put("mimeType", mime)
+                        put("dataBase64", b64)
+                    }
+                    webView.evaluateJavascript(
+                        "window.__rrNativeBleEvent && window.__rrNativeBleEvent($payload);",
+                        null
+                    )
+                }, 1500L)
+                return true
+            }
+        }
+        return false
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestBatteryOptimizationExemption() {
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            Toast.makeText(this, "Already exempt from battery optimization", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+            )
+        } catch (_: Exception) {
+            Toast.makeText(this, "Open battery settings to allow unrestricted background use", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun showServerUrlDialog(canCancel: Boolean) {

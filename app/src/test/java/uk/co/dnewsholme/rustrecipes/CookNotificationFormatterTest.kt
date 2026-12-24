@@ -63,4 +63,19 @@ class CookNotificationFormatterTest {
         )
         assertEquals("Cooking · Core —", minimal)
     }
+
+    @Test
+    fun computeSegments_splitsCookAndRestStages() {
+        val heating = CookNotificationFormatter.computeSegments(40.0, 20.0, 60.0, "Cooking")
+        assertEquals(40, heating.cookProgress)
+        assertEquals(0, heating.restProgress)
+        assertEquals(40, heating.totalProgress)
+
+        val resting = CookNotificationFormatter.computeSegments(61.0, 20.0, 60.0, "Resting")
+        assertEquals(80, resting.cookProgress)
+        assertEquals(90, resting.totalProgress)
+
+        val done = CookNotificationFormatter.computeSegments(63.0, 20.0, 60.0, "Safe")
+        assertEquals(100, done.totalProgress)
+    }
 }

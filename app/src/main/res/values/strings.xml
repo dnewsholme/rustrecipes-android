@@ -3,4 +3,11 @@
     <string name="app_name">RustRecipes</string>
     <string name="cook_channel_name">Live Cook Tracking</string>
     <string name="cook_channel_desc">Ongoing temperature, ETA, and cook progress from your probe.</string>
+    <string name="alarm_channel_name">Cook Alarms</string>
+    <string name="alarm_channel_desc">High-priority sound and vibration alerts when target or SafeCook is reached.</string>
+    <string name="widget_idle">No active cook</string>
+    <string name="shortcut_probe">Live Probe</string>
+    <string name="shortcut_shopping">Shopping</string>
+    <string name="shortcut_meal_plan">Meal Plan</string>
+    <string name="shortcut_temps">Temps</string>
 </resources>

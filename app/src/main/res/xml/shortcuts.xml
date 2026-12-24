@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_stat_probe"
+        android:shortcutId="live_probe"
+        android:shortcutShortLabel="@string/shortcut_probe">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="uk.co.dnewsholme.rustrecipes.MainActivity"
+            android:targetPackage="uk.co.dnewsholme.rustrecipes">
+            <extra android:name="open_path" android:value="/combustion" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="shopping_list"
+        android:shortcutShortLabel="@string/shortcut_shopping">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="uk.co.dnewsholme.rustrecipes.MainActivity"
+            android:targetPackage="uk.co.dnewsholme.rustrecipes">
+            <extra android:name="open_path" android:value="/shopping-list" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="meal_plan"
+        android:shortcutShortLabel="@string/shortcut_meal_plan">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="uk.co.dnewsholme.rustrecipes.MainActivity"
+            android:targetPackage="uk.co.dnewsholme.rustrecipes">
+            <extra android:name="open_path" android:value="/meal-plan" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="temps"
+        android:shortcutShortLabel="@string/shortcut_temps">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="uk.co.dnewsholme.rustrecipes.MainActivity"
+            android:targetPackage="uk.co.dnewsholme.rustrecipes">
+            <extra android:name="open_path" android:value="/temps" />
+        </intent>
+    </shortcut>
+</shortcuts>

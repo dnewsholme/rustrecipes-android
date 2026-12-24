@@ -36,7 +36,9 @@ class NativeBleBridge(
     private val webView: WebView,
     private val requestPermissions: () -> Unit,
     private val onChangeServerRequested: () -> Unit,
-    private val onCheckUpdateRequested: () -> Unit
+    private val onCheckUpdateRequested: () -> Unit,
+    private val onKeepScreenOnChanged: (Boolean) -> Unit,
+    private val onBatteryExemptionRequested: () -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val btManager = context.getSystemService(BluetoothManager::class.java)
@@ -45,6 +47,10 @@ class NativeBleBridge(
     private var gatt: BluetoothGatt? = null
     private var scanCallback: ScanCallback? = null
     private var liveCookStarted = false
+    private var lastAddress: String? = null
+    private var manualDisconnect = false
+    private var reconnectAttempts = 0
+    private var reconnectRunnable: Runnable? = null
 
     @JavascriptInterface
     fun isAvailable(): Boolean = adapter != null
@@ -68,6 +74,28 @@ class NativeBleBridge(
     @JavascriptInterface
     fun ensurePermissions() {
         mainHandler.post { requestPermissions() }
+    }
+
+    @JavascriptInterface
+    fun setKeepScreenOn(enabled: Boolean) {
+        mainHandler.post { onKeepScreenOnChanged(enabled) }
+    }
+
+    @JavascriptInterface
+    fun requestBatteryOptimizationExemption() {
+        mainHandler.post { onBatteryExemptionRequested() }
+    }
+
+    @JavascriptInterface
+    fun triggerCookAlarm(title: String, message: String) {
+        CookTrackingService.triggerAlarm(context, title, message)
+    }
+
+    fun emitUiAction(action: String) {
+        emit(JSONObject().apply {
+            put("type", "uiAction")
+            put("action", action)
+        })
     }
 
     @JavascriptInterface
@@ -158,7 +186,11 @@ class NativeBleBridge(
             return
         }
 
-        disconnect()
+        manualDisconnect = false
+        reconnectAttempts = 0
+        lastAddress = deviceAddress
+        cancelReconnect()
+        closeGattOnly()
         try {
             gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         } catch (e: SecurityException) {
@@ -169,6 +201,19 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun disconnect() {
+        manualDisconnect = true
+        lastAddress = null
+        reconnectAttempts = 0
+        cancelReconnect()
+        closeGattOnly()
+    }
+
+    private fun cancelReconnect() {
+        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectRunnable = null
+    }
+
+    private fun closeGattOnly() {
         try {
             gatt?.disconnect()
             gatt?.close()
@@ -296,6 +341,8 @@ class NativeBleBridge(
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                reconnectAttempts = 0
+                cancelReconnect()
                 emit(JSONObject().apply {
                     put("type", "connected")
                     put("deviceId", g.device.address)
@@ -307,6 +354,25 @@ class NativeBleBridge(
                     put("deviceId", g.device.address)
                     put("status", status)
                 })
+                val addr = lastAddress
+                if (!manualDisconnect && addr != null && reconnectAttempts < 5) {
+                    reconnectAttempts++
+                    val delayMs = minOf(10_000L, reconnectAttempts * 2_000L)
+                    val task = Runnable {
+                        if (!manualDisconnect && lastAddress == addr) {
+                            try {
+                                closeGattOnly()
+                                val dev = adapter?.getRemoteDevice(addr)
+                                if (dev != null) {
+                                    gatt = dev.connectGatt(context, false, this, BluetoothDevice.TRANSPORT_LE)
+                                }
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                    reconnectRunnable = task
+                    mainHandler.postDelayed(task, delayMs)
+                }
             }
         }
 

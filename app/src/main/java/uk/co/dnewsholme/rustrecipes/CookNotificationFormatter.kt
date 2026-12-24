@@ -6,11 +6,30 @@ package uk.co.dnewsholme.rustrecipes
  */
 object CookNotificationFormatter {
 
+    data class CookSegments(val cookProgress: Int, val restProgress: Int, val totalProgress: Int)
+
     fun computeProgress(coreC: Double, startC: Double, targetC: Double): Int {
         if (coreC.isNaN() || targetC.isNaN()) return 0
         val base = if (!startC.isNaN() && startC < targetC) startC else 20.0
         val span = (targetC - base).coerceAtLeast(1.0)
         return (((coreC - base) / span) * 100.0).toInt().coerceIn(0, 100)
+    }
+
+    /**
+     * Splits a cook into an 80-point Cooking segment + 20-point Resting segment for
+     * multi-segment Android 16+ ProgressStyle notifications.
+     */
+    fun computeSegments(coreC: Double, startC: Double, targetC: Double, stage: String): CookSegments {
+        val normalized = stage.lowercase()
+        return if (normalized.contains("rest")) {
+            CookSegments(cookProgress = 80, restProgress = 10, totalProgress = 90)
+        } else if (normalized.contains("done") || normalized.contains("safe") || normalized.contains("removed")) {
+            CookSegments(cookProgress = 80, restProgress = 20, totalProgress = 100)
+        } else {
+            val pct = computeProgress(coreC, startC, targetC)
+            val cookPts = (pct * 80) / 100
+            CookSegments(cookProgress = cookPts, restProgress = 0, totalProgress = cookPts)
+        }
     }
 
     fun formatEta(seconds: Int): String {

@@ -3,9 +3,11 @@ package uk.co.dnewsholme.rustrecipes
 import java.net.URLEncoder
 
 /**
- * Pure helpers for validating user-entered server URLs and building share-target URLs.
+ * Pure helpers for validating user-entered server URLs, routes, and share-target payloads.
  */
 object ServerUrlValidator {
+
+    enum class ShareKind { URL, CSV, IMAGE, UNKNOWN }
 
     fun normalizeHttpsUrl(raw: String): String? {
         val trimmed = raw.trim().trimEnd('/')
@@ -15,11 +17,29 @@ object ServerUrlValidator {
         return "https://$withoutScheme"
     }
 
+    fun buildRouteUrl(serverUrl: String, path: String?): String? {
+        val base = normalizeHttpsUrl(serverUrl) ?: return null
+        val clean = path?.trim().orEmpty()
+        if (clean.isEmpty() || clean == "/") return base
+        val normalized = if (clean.startsWith("/")) clean else "/$clean"
+        return "$base$normalized"
+    }
+
     fun buildShareTargetUrl(serverUrl: String, sharedText: String): String? {
         val base = normalizeHttpsUrl(serverUrl) ?: return null
         val text = sharedText.trim()
         if (text.isEmpty()) return null
         val encoded = URLEncoder.encode(text, Charsets.UTF_8.name())
         return "$base/?share_url=$encoded"
+    }
+
+    fun classifyShareMime(mimeType: String?): ShareKind {
+        val mime = mimeType?.lowercase()?.trim().orEmpty()
+        return when {
+            mime == "text/plain" -> ShareKind.URL
+            mime.contains("csv") -> ShareKind.CSV
+            mime.startsWith("image/") -> ShareKind.IMAGE
+            else -> ShareKind.UNKNOWN
+        }
     }
 }
