@@ -63,12 +63,14 @@ Passkey-only identity providers such as **Pocket ID** validate strictly against 
 <details>
 <summary>Signing secrets &amp; developer bridge reference</summary>
 
-### Optional Signing Secrets
-Configure these secrets in your repository settings to produce signed release APKs:
+### Optional Signing & App Link Secrets
+Configure these secrets in your repository settings to produce signed release APKs and verified HTTPS App Links (requires serving `/.well-known/assetlinks.json` on your domain):
 - `ANDROID_KEYSTORE_BASE64` — base64-encoded `.jks` / `.keystore` file
 - `ANDROID_KEYSTORE_PASSWORD`
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
+- `ANDROID_APP_LINK_HOST` — hostname for verified HTTPS App Links (e.g. `recipes.example.com`)
+- `ANDROID_APP_LINK_PATH_PREFIX` — path prefix for verified HTTPS App Links (defaults to `/recipe/`)
 
 ### JavaScript Bridge (`window.RustRecipesNativeBle`)
 

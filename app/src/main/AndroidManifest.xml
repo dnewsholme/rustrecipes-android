@@ -101,6 +101,17 @@
                 <data android:scheme="rustrecipes" android:host="combustion" />
             </intent-filter>
 
+            <!-- Verified Android App Links (configure ANDROID_APP_LINK_HOST & ANDROID_APP_LINK_PATH_PREFIX at build time) -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="${appLinkHost}"
+                    android:pathPrefix="${appLinkPathPrefix}" />
+            </intent-filter>
+
             <!-- NFC NDEF tags pointing to rustrecipes:// URIs -->
             <intent-filter>
                 <action android:name="android.nfc.action.NDEF_DISCOVERED" />

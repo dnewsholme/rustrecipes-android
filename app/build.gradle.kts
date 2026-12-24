@@ -21,6 +21,11 @@ android {
             "UPDATE_RELEASE_API_URL",
             "\"${System.getenv("UPDATE_RELEASE_API_URL") ?: "https://api.github.com/repos/dnewsholme/rustrecipes-android/releases/latest"}\""
         )
+
+        manifestPlaceholders["appLinkHost"] =
+            (System.getenv("ANDROID_APP_LINK_HOST") ?: "").trim().ifEmpty { "recipes.example.invalid" }
+        manifestPlaceholders["appLinkPathPrefix"] =
+            (System.getenv("ANDROID_APP_LINK_PATH_PREFIX") ?: "").trim().ifEmpty { "/recipe/" }
     }
 
     signingConfigs {

@@ -135,6 +135,9 @@ jobs:
           category: android-lint
 
       - name: Build Debug APK
+        env:
+          ANDROID_APP_LINK_HOST: ${{ secrets.ANDROID_APP_LINK_HOST }}
+          ANDROID_APP_LINK_PATH_PREFIX: ${{ secrets.ANDROID_APP_LINK_PATH_PREFIX }}
         run: gradle assembleDebug --no-daemon
 
       - name: Upload test & lint reports on failure
@@ -155,6 +158,8 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_VERSION_NAME: ${{ steps.version.outputs.name }}
           ANDROID_VERSION_CODE: ${{ steps.version.outputs.code }}
+          ANDROID_APP_LINK_HOST: ${{ secrets.ANDROID_APP_LINK_HOST }}
+          ANDROID_APP_LINK_PATH_PREFIX: ${{ secrets.ANDROID_APP_LINK_PATH_PREFIX }}
         run: gradle assembleRelease --no-daemon
 
       - name: Upload Debug APK artifact
