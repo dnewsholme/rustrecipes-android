@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RustRecipes</string>
+    <string name="cook_channel_name">Live Cook Tracking</string>
+    <string name="cook_channel_desc">Ongoing temperature, ETA, and cook progress from your probe.</string>
+</resources>

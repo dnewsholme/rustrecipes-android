@@ -1,0 +1,53 @@
+package uk.co.dnewsholme.rustrecipes
+
+/**
+ * Pure formatting helpers for live cook notifications and Android 16+ Live Update pills.
+ * Kept free of Android framework dependencies so it runs in fast JVM unit tests.
+ */
+object CookNotificationFormatter {
+
+    fun computeProgress(coreC: Double, startC: Double, targetC: Double): Int {
+        if (coreC.isNaN() || targetC.isNaN()) return 0
+        val base = if (!startC.isNaN() && startC < targetC) startC else 20.0
+        val span = (targetC - base).coerceAtLeast(1.0)
+        return (((coreC - base) / span) * 100.0).toInt().coerceIn(0, 100)
+    }
+
+    fun formatEta(seconds: Int): String {
+        if (seconds <= 0) return ""
+        val m = (seconds + 30) / 60
+        if (m <= 0) return "<1m"
+        return if (m >= 60) "${m / 60}h${m % 60}m" else "${m}m"
+    }
+
+    fun formatShortChip(coreC: Double, etaSeconds: Int): String = buildString {
+        if (!coreC.isNaN()) append(String.format(java.util.Locale.US, "%.0f°", coreC))
+        val etaStr = formatEta(etaSeconds)
+        if (etaStr.isNotEmpty()) {
+            if (isNotEmpty()) append(" · ")
+            append(etaStr)
+        }
+        if (isEmpty()) append("Live")
+    }
+
+    fun formatDetailText(
+        coreC: Double,
+        surfaceC: Double,
+        ambientC: Double,
+        targetC: Double,
+        etaSeconds: Int,
+        stage: String
+    ): String {
+        val coreStr = if (!coreC.isNaN()) String.format(java.util.Locale.US, "%.1f°C", coreC) else "—"
+        val targetStr = if (!targetC.isNaN()) String.format(java.util.Locale.US, "%.0f°C", targetC) else ""
+        val etaStr = formatEta(etaSeconds)
+
+        val parts = mutableListOf<String>()
+        parts.add(stage.ifBlank { "Cooking" })
+        parts.add("Core $coreStr" + if (targetStr.isNotEmpty()) " → $targetStr" else "")
+        if (!surfaceC.isNaN()) parts.add(String.format(java.util.Locale.US, "Surf %.1f°C", surfaceC))
+        if (!ambientC.isNaN()) parts.add(String.format(java.util.Locale.US, "Amb %.0f°C", ambientC))
+        if (etaStr.isNotEmpty()) parts.add("ETA $etaStr")
+        return parts.joinToString(" · ")
+    }
+}
