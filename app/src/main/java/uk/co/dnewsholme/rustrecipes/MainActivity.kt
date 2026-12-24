@@ -177,6 +177,11 @@ class MainActivity : AppCompatActivity() {
 
         if (prefs.getInt(KEY_LAST_VERSION_CODE, 0) != BuildConfig.VERSION_CODE) {
             webView.clearCache(true)
+            // Purge any stray root-path (Path=/) admin_session cookie left by older versions
+            val saved = prefs.getString(KEY_SERVER_URL, null)
+            if (!saved.isNullOrBlank()) {
+                purgeStaleRootSessionCookie(saved)
+            }
             prefs.edit().putInt(KEY_LAST_VERSION_CODE, BuildConfig.VERSION_CODE).apply()
         }
         webView.settings.apply {
@@ -514,15 +519,34 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
+    private fun purgeStaleRootSessionCookie(serverUrl: String, onDone: (() -> Unit)? = null) {
+        val cm = CookieManager.getInstance()
+        val origin = try {
+            val u = Uri.parse(serverUrl)
+            if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}" else serverUrl
+        } catch (_: Exception) {
+            serverUrl
+        }
+        // Expire any stale admin_session stored at Path=/ or Path=/recipes before setting fresh session
+        cm.setCookie(origin, "admin_session=; Path=/; Max-Age=0") {
+            cm.setCookie(serverUrl, "admin_session=; Path=/; Max-Age=0") {
+                cm.flush()
+                onDone?.invoke()
+            }
+        }
+    }
+
     private fun handleAuthCallbackIntent(serverUrl: String, intent: Intent?): Boolean {
         val data = intent?.data ?: return false
         if (data.scheme != "rustrecipes" || data.host != "auth") return false
         val code = data.getQueryParameter("code")
         if (!code.isNullOrBlank()) {
-            Log.i("RustRecipesAuth", "callback received one-time code, exchanging via HTTP")
+            Log.i("RustRecipesAuth", "callback received one-time code, purging stale cookies & exchanging via HTTP")
             val exchangeUrl = ServerUrlValidator.buildRouteUrl(serverUrl, "/login/mobile-exchange?code=${Uri.encode(code)}")
                 ?: return false
-            webView.loadUrl(exchangeUrl)
+            purgeStaleRootSessionCookie(serverUrl) {
+                runOnUiThread { webView.loadUrl(exchangeUrl) }
+            }
             return true
         }
         val setCookie = data.getQueryParameter("set_cookie") ?: return false

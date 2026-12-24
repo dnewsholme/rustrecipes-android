@@ -105,6 +105,11 @@ class NativeBleBridge(
     }
 
     @JavascriptInterface
+    fun muteCookAlarm() {
+        CookTrackingService.muteAlarm(context)
+    }
+
+    @JavascriptInterface
     fun vibrate(durationMs: Long) {
         val clamped = durationMs.coerceIn(10L, 500L)
         mainHandler.post { onVibrateRequested(clamped) }

@@ -414,6 +414,12 @@ class CookTrackingService : Service() {
             })
         }
 
+        fun muteAlarm(context: Context) {
+            context.startService(Intent(context, CookTrackingService::class.java).apply {
+                action = ACTION_MUTE_ALARM
+            })
+        }
+
         fun stop(context: Context) {
             context.startService(Intent(context, CookTrackingService::class.java).apply {
                 action = ACTION_STOP
