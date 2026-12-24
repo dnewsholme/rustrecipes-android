@@ -20,6 +20,18 @@ On Android 17 (`CP4A.261205.008.B2`), Chromium's Android Web Bluetooth wrapper (
 - **Android Share menu:** Accepts `text/plain` URLs and `text/csv` files.
 - **Automatic APK update checks:** Checks GitHub/Forgejo `/releases/latest` (`UpdateChecker.kt`) and downloads/launches the APK installer via `FileProvider`. Also works seamlessly with **Obtainium**.
 
+## Self-Hosting: OIDC / Pocket ID / Google OAuth Login
+
+Passkey-only identity providers like **Pocket ID** reject WebView WebAuthn origins (`android:apk-key-hash:...`) with `401 Error validating origin` because they strictly validate against their web `APP_URL`.
+
+To make OIDC, Pocket ID, and Google OAuth work seamlessly for **any** self-hosted instance:
+1. Run an up-to-date **RustRecipes** server that includes the `?mobile=1` Custom Tab callback handoff (`finish_sso_login_or_mfa` in `src/main.rs`).
+2. Configure OIDC / Pocket ID / Google OAuth on your **RustRecipes server** as usual (no extra Android redirect URIs or `assetlinks.json` changes are needed on Pocket ID).
+3. Inside the Android app, tapping **Sign in with OIDC** or **Sign in with Google**:
+   - Intercepts `/login/oidc` or `/login/google`, appends `?mobile=1`, and opens a **Chrome Custom Tab** so your browser's native passkey support works without errors.
+   - After authentication, RustRecipes redirects to `rustrecipes://auth/callback?set_cookie=...`, which the app stores in its WebView `CookieManager` and reloads your instance logged in.
+4. *(Alternative)* Local email/password sign-in and one-time access tokens work directly inside the WebView without leaving the app.
+
 ## JavaScript Bridge Contract
 
 ```ts
