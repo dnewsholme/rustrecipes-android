@@ -82,7 +82,7 @@ class MainActivity : AppCompatActivity() {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
             WebSettingsCompat.setWebAuthenticationSupport(
                 webView.settings,
-                WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER
+                WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_APP
             )
         }
         CookieManager.getInstance().apply {
