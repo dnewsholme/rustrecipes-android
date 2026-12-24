@@ -13,6 +13,8 @@ captures/
 *.jks
 *.keystore
 keystore.properties
+*.env
+signing/
 
 # OS / Editor
 .DS_Store
