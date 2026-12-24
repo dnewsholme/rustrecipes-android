@@ -1,0 +1,193 @@
+package uk.co.dnewsholme.rustrecipes
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private lateinit var bleBridge: NativeBleBridge
+    private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
+
+    private val permLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { /* Permissions granted/denied handled lazily by BLE calls */ }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#0F1115"))
+        }
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#0F1115"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        root.addView(webView)
+        setContentView(root)
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            userAgentString = "$userAgentString RustRecipesAndroid/${BuildConfig.VERSION_NAME}"
+        }
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(webView, true)
+        }
+
+        bleBridge = NativeBleBridge(
+            context = this,
+            webView = webView,
+            requestPermissions = ::requestBleAndNotificationPermissions,
+            onChangeServerRequested = { showServerUrlDialog(canCancel = true) },
+            onCheckUpdateRequested = { UpdateChecker.check(this, silentIfUpToDate = false) }
+        )
+        webView.addJavascriptInterface(bleBridge, "RustRecipesNativeBle")
+
+        webView.webChromeClient = WebChromeClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val url = request.url ?: return false
+                val scheme = url.scheme ?: return false
+                if (scheme == "http" || scheme == "https") {
+                    // Keep navigation inside WebView so OIDC/Pocket ID flows work seamlessly
+                    return false
+                }
+                return try {
+                    startActivity(Intent(Intent.ACTION_VIEW, url))
+                    true
+                } catch (_: Exception) {
+                    true
+                }
+            }
+        }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (webView.canGoBack()) webView.goBack() else finish()
+            }
+        })
+
+        requestBleAndNotificationPermissions()
+
+        val savedUrl = prefs.getString(KEY_SERVER_URL, null)
+        if (savedUrl.isNullOrBlank()) {
+            showServerUrlDialog(canCancel = false)
+        } else {
+            loadInitialUrl(savedUrl, intent)
+            UpdateChecker.check(this, silentIfUpToDate = true)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val savedUrl = prefs.getString(KEY_SERVER_URL, null) ?: return
+        handleShareIntent(savedUrl, intent)
+    }
+
+    override fun onDestroy() {
+        bleBridge.cleanup()
+        webView.destroy()
+        super.onDestroy()
+    }
+
+    private fun loadInitialUrl(serverUrl: String, intent: Intent?) {
+        if (!handleShareIntent(serverUrl, intent)) {
+            webView.loadUrl(serverUrl)
+        }
+    }
+
+    private fun handleShareIntent(serverUrl: String, intent: Intent?): Boolean {
+        if (intent?.action != Intent.ACTION_SEND) return false
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return false
+        val target = ServerUrlValidator.buildShareTargetUrl(serverUrl, sharedText) ?: return false
+        webView.loadUrl(target)
+        return true
+    }
+
+    private fun showServerUrlDialog(canCancel: Boolean) {
+        val input = EditText(this).apply {
+            hint = "https://dnewsholme.co.uk/recipes"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setText(prefs.getString(KEY_SERVER_URL, "https://dnewsholme.co.uk/recipes"))
+        }
+        val container = FrameLayout(this).apply {
+            setPadding(56, 24, 56, 0)
+            addView(input)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("RustRecipes Server URL")
+            .setMessage("Enter the HTTPS URL of your RustRecipes instance:")
+            .setView(container)
+            .setCancelable(canCancel)
+            .setPositiveButton("Connect") { _, _ ->
+                val normalized = ServerUrlValidator.normalizeHttpsUrl(input.text.toString())
+                if (normalized != null) {
+                    prefs.edit().putString(KEY_SERVER_URL, normalized).apply()
+                    webView.loadUrl(normalized)
+                } else {
+                    Toast.makeText(this, "Please enter a valid https:// URL", Toast.LENGTH_LONG).show()
+                    showServerUrlDialog(canCancel)
+                }
+            }
+            .apply {
+                if (canCancel) setNegativeButton("Cancel", null)
+            }
+            .create()
+        dialog.show()
+    }
+
+    private fun requestBleAndNotificationPermissions() {
+        val needed = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            needed += Manifest.permission.BLUETOOTH_SCAN
+            needed += Manifest.permission.BLUETOOTH_CONNECT
+        } else {
+            needed += Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            needed += Manifest.permission.POST_NOTIFICATIONS
+        }
+        val missing = needed.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            permLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "rustrecipes_prefs"
+        private const val KEY_SERVER_URL = "server_url"
+    }
+}
