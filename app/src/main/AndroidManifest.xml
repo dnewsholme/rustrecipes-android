@@ -3,6 +3,7 @@
 
     <!-- Network -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Bluetooth LE (Android 12+ runtime + legacy fallback) -->
     <uses-permission
