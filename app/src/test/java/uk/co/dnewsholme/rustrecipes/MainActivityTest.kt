@@ -32,28 +32,28 @@ class MainActivityTest {
         val activity = controller.get()
 
         // Recipe deep-link
-        activity.onNewIntent(
+        controller.newIntent(
             Intent(Intent.ACTION_VIEW, Uri.parse("rustrecipes://recipe/pasta"))
         )
 
         // Timer deep-link
-        activity.onNewIntent(
+        controller.newIntent(
             Intent(Intent.ACTION_VIEW, Uri.parse("rustrecipes://timer?seconds=90&label=Tea"))
         )
 
         // Auth callback deep-link
-        activity.onNewIntent(
+        controller.newIntent(
             Intent(Intent.ACTION_VIEW, Uri.parse("rustrecipes://auth/callback?code=abc123"))
         )
 
         // Share intent (external URL & own-server URL)
-        activity.onNewIntent(
+        controller.newIntent(
             Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, "https://blog.example.com/pie")
             }
         )
-        activity.onNewIntent(
+        controller.newIntent(
             Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, "https://recipes.example.com/recipe/curry")
