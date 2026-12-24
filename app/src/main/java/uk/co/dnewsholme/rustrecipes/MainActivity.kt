@@ -66,11 +66,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var errorOverlay: LinearLayout
     private lateinit var errorDetailText: TextView
-    private lateinit var lockOverlay: LinearLayout
     private lateinit var bleBridge: NativeBleBridge
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
     private var volumeNavEnabled = false
-    private var biometricUnlocked = false
     private var biometricPromptInFlight = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraUri: Uri? = null
@@ -159,8 +157,6 @@ class MainActivity : AppCompatActivity() {
         root.addView(swipeRefresh)
         errorOverlay = buildErrorOverlay()
         root.addView(errorOverlay)
-        lockOverlay = buildLockOverlay()
-        root.addView(lockOverlay)
         setContentView(root)
 
         // Android 15/16+ enforces edge-to-edge: pad WebView away from status bar, nav bar, cutout & keyboard
@@ -210,7 +206,9 @@ class MainActivity : AppCompatActivity() {
             onSystemBarThemeChanged = ::applySystemBarTheme,
             onCanUseBiometric = ::canUseBiometric,
             onIsBiometricLockEnabled = { prefs.getBoolean(KEY_BIOMETRIC_LOCK, false) },
-            onSetBiometricLockEnabled = ::setBiometricLockEnabled
+            onSetBiometricLockEnabled = ::setBiometricLoginEnabled,
+            onHasSavedBiometricLogin = ::hasSavedBiometricLogin,
+            onPromptBiometricLogin = ::promptBiometricLogin
         )
         ContextCompat.registerReceiver(
             this,
@@ -342,23 +340,6 @@ class MainActivity : AppCompatActivity() {
                 BackgroundSyncWorker.DEFAULT_INTERVAL_HOURS
             )
             BackgroundSyncScheduler.schedule(this, syncHours)
-        }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (prefs.getBoolean(KEY_BIOMETRIC_LOCK, false) && canUseBiometric() && !biometricUnlocked) {
-            lockOverlay.visibility = View.VISIBLE
-            promptBiometricUnlock()
-        } else {
-            lockOverlay.visibility = View.GONE
-        }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        if (prefs.getBoolean(KEY_BIOMETRIC_LOCK, false)) {
-            biometricUnlocked = false
         }
     }
 
@@ -534,6 +515,9 @@ class MainActivity : AppCompatActivity() {
             val cm = CookieManager.getInstance()
             cm.setCookie(serverUrl, setCookie)
             cm.flush()
+            if (prefs.getBoolean(KEY_BIOMETRIC_LOCK, false)) {
+                saveCurrentSessionForBiometric(serverUrl)
+            }
             webView.loadUrl(serverUrl)
             return true
         }
@@ -706,47 +690,51 @@ class MainActivity : AppCompatActivity() {
         return bm.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
     }
 
-    private fun setBiometricLockEnabled(enabled: Boolean): Boolean {
-        if (enabled && !canUseBiometric()) {
-            return false
+    private fun hasSavedBiometricLogin(): Boolean {
+        return prefs.getBoolean(KEY_BIOMETRIC_LOCK, false) &&
+            !prefs.getString(KEY_BIOMETRIC_SAVED_COOKIE, null).isNullOrBlank() &&
+            canUseBiometric()
+    }
+
+    private fun saveCurrentSessionForBiometric(serverUrl: String): Boolean {
+        val cookie = try {
+            CookieManager.getInstance().getCookie(serverUrl)
+        } catch (_: Exception) {
+            null
         }
-        prefs.edit().putBoolean(KEY_BIOMETRIC_LOCK, enabled).apply()
-        biometricUnlocked = true
-        runOnUiThread { lockOverlay.visibility = View.GONE }
+        if (cookie.isNullOrBlank()) return false
+        prefs.edit().putString(KEY_BIOMETRIC_SAVED_COOKIE, cookie).apply()
         return true
     }
 
-    private fun buildLockOverlay(): LinearLayout {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#0F1115"))
-            setPadding(64, 64, 64, 64)
-            visibility = View.GONE
-            isClickable = true
-            isFocusable = true
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
+    private fun setBiometricLoginEnabled(enabled: Boolean): Boolean {
+        if (!enabled) {
+            prefs.edit()
+                .putBoolean(KEY_BIOMETRIC_LOCK, false)
+                .remove(KEY_BIOMETRIC_SAVED_COOKIE)
+                .apply()
+            return true
         }
-        val title = TextView(this).apply {
-            text = "RustRecipes Locked"
-            textSize = 20f
-            setTextColor(Color.parseColor("#F3F4F6"))
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 24)
+        if (!canUseBiometric()) return false
+        val serverUrl = prefs.getString(KEY_SERVER_URL, null)
+        if (!serverUrl.isNullOrBlank()) {
+            saveCurrentSessionForBiometric(serverUrl)
         }
-        val unlockBtn = Button(this).apply {
-            text = "Unlock"
-            setOnClickListener { promptBiometricUnlock() }
-        }
-        layout.addView(title)
-        layout.addView(unlockBtn)
-        return layout
+        prefs.edit().putBoolean(KEY_BIOMETRIC_LOCK, true).apply()
+        return true
     }
 
-    private fun promptBiometricUnlock() {
+    private fun promptBiometricLogin() {
+        val serverUrl = prefs.getString(KEY_SERVER_URL, null)
+        val savedCookie = prefs.getString(KEY_BIOMETRIC_SAVED_COOKIE, null)
+        if (serverUrl.isNullOrBlank() || savedCookie.isNullOrBlank()) {
+            bleBridge.emitBiometricLoginResult(false, "No saved biometric session. Sign in once first.")
+            return
+        }
+        if (!canUseBiometric()) {
+            bleBridge.emitBiometricLoginResult(false, "Biometrics are unavailable on this device.")
+            return
+        }
         if (biometricPromptInFlight) return
         biometricPromptInFlight = true
         val executor = ContextCompat.getMainExecutor(this)
@@ -756,21 +744,26 @@ class MainActivity : AppCompatActivity() {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     biometricPromptInFlight = false
-                    biometricUnlocked = true
-                    lockOverlay.visibility = View.GONE
+                    val cm = CookieManager.getInstance()
+                    savedCookie.split(";").map { it.trim() }.filter { it.contains("=") }.forEach { pair ->
+                        cm.setCookie(serverUrl, pair)
+                    }
+                    cm.flush()
+                    bleBridge.emitBiometricLoginResult(true)
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     biometricPromptInFlight = false
+                    bleBridge.emitBiometricLoginResult(false, errString.toString())
                 }
 
                 override fun onAuthenticationFailed() {
-                    // Stay locked; user can retry
+                    // Prompt stays open so the user can retry
                 }
             }
         )
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock RustRecipes")
+            .setTitle("Sign in to RustRecipes")
             .setAllowedAuthenticators(
                 BiometricManager.Authenticators.BIOMETRIC_STRONG or
                     BiometricManager.Authenticators.DEVICE_CREDENTIAL
@@ -783,5 +776,6 @@ class MainActivity : AppCompatActivity() {
         private const val PREFS_NAME = "rustrecipes_prefs"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_BIOMETRIC_LOCK = "biometric_lock_enabled"
+        private const val KEY_BIOMETRIC_SAVED_COOKIE = "biometric_saved_cookie"
     }
 }

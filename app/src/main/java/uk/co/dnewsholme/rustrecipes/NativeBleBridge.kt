@@ -46,7 +46,9 @@ class NativeBleBridge(
     private val onSystemBarThemeChanged: (String, Boolean) -> Unit,
     private val onCanUseBiometric: () -> Boolean,
     private val onIsBiometricLockEnabled: () -> Boolean,
-    private val onSetBiometricLockEnabled: (Boolean) -> Boolean
+    private val onSetBiometricLockEnabled: (Boolean) -> Boolean,
+    private val onHasSavedBiometricLogin: () -> Boolean,
+    private val onPromptBiometricLogin: () -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val btManager = context.getSystemService(BluetoothManager::class.java)
@@ -145,6 +147,22 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun setBiometricLockEnabled(enabled: Boolean): Boolean = onSetBiometricLockEnabled(enabled)
+
+    @JavascriptInterface
+    fun hasSavedBiometricLogin(): Boolean = onHasSavedBiometricLogin()
+
+    @JavascriptInterface
+    fun promptBiometricLogin() {
+        mainHandler.post { onPromptBiometricLogin() }
+    }
+
+    fun emitBiometricLoginResult(success: Boolean, message: String? = null) {
+        emit(JSONObject().apply {
+            put("type", "biometricLoginResult")
+            put("success", success)
+            if (!message.isNullOrBlank()) put("message", message)
+        })
+    }
 
     @JavascriptInterface
     fun getBackgroundSyncIntervalHours(): Int {
