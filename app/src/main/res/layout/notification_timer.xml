@@ -11,7 +11,7 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:textSize="13sp"
-        android:textColor="?android:attr/textColorSecondary" />
+        android:textColor="@color/notification_timer_secondary" />
 
     <Chronometer
         android:id="@+id/timer_chronometer"
@@ -20,7 +20,7 @@
         android:countDown="true"
         android:fontFamily="monospace"
         android:includeFontPadding="false"
-        android:textColor="?android:attr/textColorPrimary"
+        android:textColor="@color/notification_timer_primary"
         android:textSize="32sp"
         android:textStyle="bold" />
 
