@@ -109,7 +109,7 @@ class NativeBleBridgeGattTest {
         val payload = Base64.encodeToString(byteArrayOf(0x01, 0x02), Base64.NO_WRAP)
         assertTrue(bridge.write(svcUuid.toString(), charUuid.toString(), payload, withResponse = true))
         assertTrue(bridge.write(svcUuid.toString(), charUuid.toString(), payload, withResponse = false))
-        assertFalse(bridge.write(svcUuid.toString(), charUuid.toString(), "%%%invalid%%%", withResponse = true))
+        assertFalse(bridge.write(svcUuid.toString(), charUuid.toString(), "a", withResponse = true))
 
         assertTrue(bridge.startNotifications(svcUuid.toString(), charUuid.toString()))
         assertTrue(bridge.stopNotifications(svcUuid.toString(), charUuid.toString()))
