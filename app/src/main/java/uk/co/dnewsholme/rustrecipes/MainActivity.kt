@@ -19,6 +19,8 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
@@ -45,6 +47,8 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -57,13 +61,17 @@ import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var errorOverlay: LinearLayout
     private lateinit var errorDetailText: TextView
+    private lateinit var lockOverlay: LinearLayout
     private lateinit var bleBridge: NativeBleBridge
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
     private var volumeNavEnabled = false
+    private var biometricUnlocked = false
+    private var biometricPromptInFlight = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraUri: Uri? = null
     private var networkCallbackRegistered = false
@@ -123,9 +131,10 @@ class MainActivity : AppCompatActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
 
-        val root = FrameLayout(this).apply {
+        rootContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0F1115"))
         }
+        val root = rootContainer
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#0F1115"))
             layoutParams = ViewGroup.LayoutParams(
@@ -150,6 +159,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(swipeRefresh)
         errorOverlay = buildErrorOverlay()
         root.addView(errorOverlay)
+        lockOverlay = buildLockOverlay()
+        root.addView(lockOverlay)
         setContentView(root)
 
         // Android 15/16+ enforces edge-to-edge: pad WebView away from status bar, nav bar, cutout & keyboard
@@ -193,7 +204,12 @@ class MainActivity : AppCompatActivity() {
             },
             onBatteryExemptionRequested = ::requestBatteryOptimizationExemption,
             onVibrateRequested = ::performHaptic,
-            onVolumeNavChanged = { enabled -> volumeNavEnabled = enabled }
+            onVolumeNavChanged = { enabled -> volumeNavEnabled = enabled },
+            onPrintRequested = ::printWebView,
+            onSystemBarThemeChanged = ::applySystemBarTheme,
+            onCanUseBiometric = ::canUseBiometric,
+            onIsBiometricLockEnabled = { prefs.getBoolean(KEY_BIOMETRIC_LOCK, false) },
+            onSetBiometricLockEnabled = ::setBiometricLockEnabled
         )
         ContextCompat.registerReceiver(
             this,
@@ -320,6 +336,28 @@ class MainActivity : AppCompatActivity() {
         } else {
             loadInitialUrl(savedUrl, intent)
             UpdateChecker.check(this, silentIfUpToDate = true)
+            val syncHours = prefs.getLong(
+                BackgroundSyncWorker.KEY_BG_SYNC_INTERVAL_HOURS,
+                BackgroundSyncWorker.DEFAULT_INTERVAL_HOURS
+            )
+            BackgroundSyncScheduler.schedule(this, syncHours)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (prefs.getBoolean(KEY_BIOMETRIC_LOCK, false) && canUseBiometric() && !biometricUnlocked) {
+            lockOverlay.visibility = View.VISIBLE
+            promptBiometricUnlock()
+        } else {
+            lockOverlay.visibility = View.GONE
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (prefs.getBoolean(KEY_BIOMETRIC_LOCK, false)) {
+            biometricUnlocked = false
         }
     }
 
@@ -583,6 +621,11 @@ class MainActivity : AppCompatActivity() {
                 val normalized = ServerUrlValidator.normalizeHttpsUrl(input.text.toString())
                 if (normalized != null) {
                     prefs.edit().putString(KEY_SERVER_URL, normalized).apply()
+                    val syncHours = prefs.getLong(
+                        BackgroundSyncWorker.KEY_BG_SYNC_INTERVAL_HOURS,
+                        BackgroundSyncWorker.DEFAULT_INTERVAL_HOURS
+                    )
+                    BackgroundSyncScheduler.schedule(this, syncHours)
                     webView.loadUrl(normalized)
                 } else {
                     Toast.makeText(this, "Please enter a valid https:// URL", Toast.LENGTH_LONG).show()
@@ -615,8 +658,110 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applySystemBarTheme(bgHex: String, isLight: Boolean) {
+        val color = SystemBarTheme.parseHexColor(bgHex) ?: return
+        rootContainer.setBackgroundColor(color)
+        webView.setBackgroundColor(color)
+        val lightBars = SystemBarTheme.isLightColor(color) || isLight
+        WindowInsetsControllerCompat(window, rootContainer).apply {
+            isAppearanceLightStatusBars = lightBars
+            isAppearanceLightNavigationBars = lightBars
+        }
+    }
+
+    private fun printWebView(jobName: String) {
+        try {
+            val printManager = getSystemService(PrintManager::class.java) ?: return
+            val adapter = webView.createPrintDocumentAdapter(jobName)
+            printManager.print(jobName, adapter, PrintAttributes.Builder().build())
+        } catch (_: Exception) {
+            Toast.makeText(this, "Unable to open print dialog", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun canUseBiometric(): Boolean {
+        val bm = BiometricManager.from(this)
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        return bm.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    private fun setBiometricLockEnabled(enabled: Boolean): Boolean {
+        if (enabled && !canUseBiometric()) {
+            return false
+        }
+        prefs.edit().putBoolean(KEY_BIOMETRIC_LOCK, enabled).apply()
+        biometricUnlocked = true
+        runOnUiThread { lockOverlay.visibility = View.GONE }
+        return true
+    }
+
+    private fun buildLockOverlay(): LinearLayout {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#0F1115"))
+            setPadding(64, 64, 64, 64)
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val title = TextView(this).apply {
+            text = "RustRecipes Locked"
+            textSize = 20f
+            setTextColor(Color.parseColor("#F3F4F6"))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 24)
+        }
+        val unlockBtn = Button(this).apply {
+            text = "Unlock"
+            setOnClickListener { promptBiometricUnlock() }
+        }
+        layout.addView(title)
+        layout.addView(unlockBtn)
+        return layout
+    }
+
+    private fun promptBiometricUnlock() {
+        if (biometricPromptInFlight) return
+        biometricPromptInFlight = true
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    biometricPromptInFlight = false
+                    biometricUnlocked = true
+                    lockOverlay.visibility = View.GONE
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    biometricPromptInFlight = false
+                }
+
+                override fun onAuthenticationFailed() {
+                    // Stay locked; user can retry
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock RustRecipes")
+            .setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            )
+            .build()
+        prompt.authenticate(info)
+    }
+
     companion object {
         private const val PREFS_NAME = "rustrecipes_prefs"
         private const val KEY_SERVER_URL = "server_url"
+        private const val KEY_BIOMETRIC_LOCK = "biometric_lock_enabled"
     }
 }

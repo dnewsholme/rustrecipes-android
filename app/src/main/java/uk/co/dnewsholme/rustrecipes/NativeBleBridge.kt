@@ -40,7 +40,12 @@ class NativeBleBridge(
     private val onKeepScreenOnChanged: (Boolean) -> Unit,
     private val onBatteryExemptionRequested: () -> Unit,
     private val onVibrateRequested: (Long) -> Unit,
-    private val onVolumeNavChanged: (Boolean) -> Unit
+    private val onVolumeNavChanged: (Boolean) -> Unit,
+    private val onPrintRequested: (String) -> Unit,
+    private val onSystemBarThemeChanged: (String, Boolean) -> Unit,
+    private val onCanUseBiometric: () -> Boolean,
+    private val onIsBiometricLockEnabled: () -> Boolean,
+    private val onSetBiometricLockEnabled: (Boolean) -> Boolean
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val btManager = context.getSystemService(BluetoothManager::class.java)
@@ -102,6 +107,56 @@ class NativeBleBridge(
     @JavascriptInterface
     fun setVolumeNavEnabled(enabled: Boolean) {
         mainHandler.post { onVolumeNavChanged(enabled) }
+    }
+
+    @JavascriptInterface
+    fun printCurrentPage(jobName: String) {
+        val safeName = jobName.trim().ifBlank { "RustRecipes" }
+        mainHandler.post { onPrintRequested(safeName) }
+    }
+
+    @JavascriptInterface
+    fun setSystemBarTheme(bgHex: String, isLight: Boolean) {
+        mainHandler.post { onSystemBarThemeChanged(bgHex, isLight) }
+    }
+
+    @JavascriptInterface
+    fun canUseBiometric(): Boolean = onCanUseBiometric()
+
+    @JavascriptInterface
+    fun isBiometricLockEnabled(): Boolean = onIsBiometricLockEnabled()
+
+    @JavascriptInterface
+    fun setBiometricLockEnabled(enabled: Boolean): Boolean = onSetBiometricLockEnabled(enabled)
+
+    @JavascriptInterface
+    fun getBackgroundSyncIntervalHours(): Int {
+        val prefs = context.getSharedPreferences(BackgroundSyncWorker.PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getLong(
+            BackgroundSyncWorker.KEY_BG_SYNC_INTERVAL_HOURS,
+            BackgroundSyncWorker.DEFAULT_INTERVAL_HOURS
+        ).toInt()
+    }
+
+    @JavascriptInterface
+    fun setBackgroundSyncIntervalHours(hours: Int) {
+        BackgroundSyncScheduler.schedule(context, hours.toLong())
+    }
+
+    @JavascriptInterface
+    fun getLastBackgroundSyncAt(): Long {
+        val prefs = context.getSharedPreferences(BackgroundSyncWorker.PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getLong(BackgroundSyncWorker.KEY_LAST_BG_SYNC_AT, 0L)
+    }
+
+    @JavascriptInterface
+    fun triggerBackgroundSyncNow() {
+        BackgroundSyncScheduler.runNow(context)
+    }
+
+    @JavascriptInterface
+    fun consumeBackgroundSyncSnapshot(): String {
+        return BackgroundSyncScheduler.consumeCachedSnapshot(context)
     }
 
     fun emitUiAction(action: String) {
