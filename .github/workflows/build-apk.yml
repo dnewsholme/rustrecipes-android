@@ -66,10 +66,20 @@ jobs:
         run: |
           set -euo pipefail
           GITVERSION_IMAGE="gittools/gitversion:7.0.0"
-          GV_JSON=$(docker run --rm --user 0:0 -e DO_NOT_TRACK=1 -v "${{ github.workspace }}:/repo" "${GITVERSION_IMAGE}" /repo)
-          echo "$GV_JSON"
-          SEMVER=$(echo "$GV_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['SemVer'])")
-          MAJOR_MINOR_PATCH=$(echo "$GV_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['MajorMinorPatch'])")
+          GV_JSON=""
+          SEMVER=""
+          MAJOR_MINOR_PATCH=""
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            GV_JSON=$(docker run --rm --user 0:0 -e DO_NOT_TRACK=1 -v "${{ github.workspace }}:/repo" "${GITVERSION_IMAGE}" /repo 2>/dev/null || true)
+          else
+            GV_JSON=$(docker run --rm --user 0:0 -e DO_NOT_TRACK=1 -v "${{ github.workspace }}:/repo" "${GITVERSION_IMAGE}" /repo)
+          fi
+          if [ -n "$GV_JSON" ]; then
+            echo "$GV_JSON"
+            SEMVER=$(echo "$GV_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['SemVer'])" 2>/dev/null || true)
+            MAJOR_MINOR_PATCH=$(echo "$GV_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['MajorMinorPatch'])" 2>/dev/null || true)
+          fi
+          SEMVER="${SEMVER:-0.1.0-${GITHUB_SHA::7}}"
           RELEASE_TAG=""
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
