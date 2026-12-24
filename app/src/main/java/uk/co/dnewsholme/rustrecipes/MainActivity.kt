@@ -117,6 +117,14 @@ class MainActivity : AppCompatActivity() {
     private val cookActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.getStringExtra(CookTrackingService.EXTRA_UI_ACTION) ?: return
+            if (action.startsWith("timerCancel:")) {
+                val id = org.json.JSONObject.quote(action.removePrefix("timerCancel:"))
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('rr-timer-cancel',{detail:{id:$id}}));",
+                    null
+                )
+                return
+            }
             bleBridge.emitUiAction(action)
         }
     }

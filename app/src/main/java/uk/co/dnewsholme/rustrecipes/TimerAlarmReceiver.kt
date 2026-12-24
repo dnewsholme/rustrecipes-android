@@ -22,10 +22,31 @@ class TimerAlarmReceiver : BroadcastReceiver() {
         when (intent.action) {
             ACTION_TIMER_CANCEL -> {
                 TimerAlarmScheduler.cancel(context, timerId)
+                TimerAlarmScheduler.clearMuted(context, timerId)
+                // Tell the web UI so its countdown stops too
+                context.sendBroadcast(
+                    Intent(CookTrackingService.BROADCAST_COOK_ACTION).apply {
+                        setPackage(context.packageName)
+                        putExtra(CookTrackingService.EXTRA_UI_ACTION, "timerCancel:$timerId")
+                    }
+                )
+            }
+            ACTION_TIMER_MUTE -> {
+                val triggerAt = intent.getLongExtra(EXTRA_TRIGGER_AT, 0L)
+                val nowMuted = !TimerAlarmScheduler.isMuted(context, timerId)
+                TimerAlarmScheduler.setMuted(context, timerId, nowMuted)
+                if (triggerAt > System.currentTimeMillis()) {
+                    TimerAlarmScheduler.repostCountdown(context, timerId, label, triggerAt)
+                }
             }
             ACTION_TIMER_FIRED -> {
                 TimerAlarmScheduler.cancelNotification(context, timerId)
-                CookTrackingService.triggerAlarm(context, "Timer Finished", "$label is done!")
+                if (TimerAlarmScheduler.isMuted(context, timerId)) {
+                    TimerAlarmScheduler.clearMuted(context, timerId)
+                    TimerAlarmScheduler.postSilentFinished(context, timerId, label)
+                } else {
+                    CookTrackingService.triggerAlarm(context, "Timer Finished", "$label is done!")
+                }
             }
         }
     }
@@ -33,8 +54,10 @@ class TimerAlarmReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_TIMER_FIRED = "uk.co.dnewsholme.rustrecipes.TIMER_FIRED"
         const val ACTION_TIMER_CANCEL = "uk.co.dnewsholme.rustrecipes.TIMER_CANCEL"
+        const val ACTION_TIMER_MUTE = "uk.co.dnewsholme.rustrecipes.TIMER_MUTE"
         const val EXTRA_TIMER_ID = "timer_id"
         const val EXTRA_LABEL = "timer_label"
+        const val EXTRA_TRIGGER_AT = "timer_trigger_at"
     }
 }
 
@@ -122,6 +145,50 @@ object TimerAlarmScheduler {
         nm.cancel(TimerAlarmHelper.notificationIdForTimer(timerId))
     }
 
+    private fun mutePrefs(context: Context) =
+        context.getSharedPreferences("rustrecipes_timer_prefs", Context.MODE_PRIVATE)
+
+    fun isMuted(context: Context, timerId: String): Boolean =
+        mutePrefs(context).getBoolean("muted_$timerId", false)
+
+    fun setMuted(context: Context, timerId: String, muted: Boolean) {
+        mutePrefs(context).edit().putBoolean("muted_$timerId", muted).apply()
+    }
+
+    fun clearMuted(context: Context, timerId: String) {
+        mutePrefs(context).edit().remove("muted_$timerId").apply()
+    }
+
+    fun repostCountdown(context: Context, timerId: String, label: String, triggerAtMs: Long) {
+        postCountdownNotification(
+            context, timerId, label, triggerAtMs, TimerAlarmHelper.notificationIdForTimer(timerId)
+        )
+    }
+
+    fun postSilentFinished(context: Context, timerId: String, label: String) {
+        ensureChannel(context)
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val notifId = TimerAlarmHelper.notificationIdForTimer(timerId)
+        val openIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        nm.notify(
+            notifId,
+            Notification.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_probe)
+                .setContentTitle("Timer finished")
+                .setContentText("$label is done (muted)")
+                .setContentIntent(openIntent)
+                .setAutoCancel(true)
+                .build()
+        )
+    }
+
     private fun postCountdownNotification(
         context: Context,
         timerId: String,
@@ -150,11 +217,23 @@ object TimerAlarmScheduler {
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val muted = isMuted(context, timerId)
+        val muteIntent = PendingIntent.getBroadcast(
+            context,
+            notifId + 20_000,
+            Intent(context, TimerAlarmReceiver::class.java).apply {
+                action = TimerAlarmReceiver.ACTION_TIMER_MUTE
+                putExtra(TimerAlarmReceiver.EXTRA_TIMER_ID, timerId)
+                putExtra(TimerAlarmReceiver.EXTRA_LABEL, label)
+                putExtra(TimerAlarmReceiver.EXTRA_TRIGGER_AT, triggerAtMs)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
 
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_probe)
             .setContentTitle(label)
-            .setContentText("Cooking timer running")
+            .setContentText(if (muted) "Cooking timer running (alarm muted)" else "Cooking timer running")
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -165,6 +244,18 @@ object TimerAlarmScheduler {
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
             .addAction(Notification.Action.Builder(null, "Cancel", cancelIntent).build())
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    if (muted) "Unmute" else "Mute",
+                    muteIntent
+                ).build()
+            )
+
+        if (Build.VERSION.SDK_INT >= 36) {
+            // Android 16+ promoted ongoing (Live Update) notification: status bar chip with countdown
+            builder.extras.putBoolean("android.requestPromotedOngoing", true)
+        }
 
         nm.notify(notifId, builder.build())
         android.util.Log.i("RustRecipesTimer", "posted countdown notifId=$notifId channel=$CHANNEL_ID")

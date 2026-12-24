@@ -248,6 +248,7 @@ class CookTrackingService : Service() {
             .setAutoCancel(true)
             .addAction(Notification.Action.Builder(null, "Snooze 2m", snoozeIntent).build())
             .addAction(Notification.Action.Builder(null, "Mute", muteIntent).build())
+            .addAction(Notification.Action.Builder(null, "Cancel", dismissIntent).build())
             .extend(
                 Notification.WearableExtender()
                     .addAction(Notification.Action.Builder(null, "Snooze 2m", snoozeIntent).build())
