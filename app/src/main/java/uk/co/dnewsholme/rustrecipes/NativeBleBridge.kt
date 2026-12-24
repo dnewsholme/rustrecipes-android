@@ -66,11 +66,11 @@ class NativeBleBridge(
     private val btManager = context.getSystemService(BluetoothManager::class.java)
     private val adapter: BluetoothAdapter? get() = btManager?.adapter
 
-    private var gatt: BluetoothGatt? = null
+    internal var gatt: BluetoothGatt? = null
     private var scanCallback: ScanCallback? = null
     private var liveCookStarted = false
-    private var lastAddress: String? = null
-    private var manualDisconnect = false
+    internal var lastAddress: String? = null
+    internal var manualDisconnect = false
     private var reconnectAttempts = 0
     private var reconnectRunnable: Runnable? = null
 
@@ -563,7 +563,7 @@ class NativeBleBridge(
         }
     }
 
-    private val gattCallback = object : BluetoothGattCallback() {
+    internal val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 reconnectAttempts = 0
