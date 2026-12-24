@@ -45,14 +45,17 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var errorOverlay: LinearLayout
     private lateinit var errorDetailText: TextView
     private lateinit var bleBridge: NativeBleBridge
@@ -97,6 +100,7 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
 
         val root = FrameLayout(this).apply {
@@ -109,7 +113,21 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        root.addView(webView)
+        swipeRefresh = SwipeRefreshLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setColorSchemeColors(Color.parseColor("#F59E0B"))
+            setProgressBackgroundColorSchemeColor(Color.parseColor("#161920"))
+            setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
+            setOnRefreshListener {
+                errorOverlay.visibility = View.GONE
+                webView.reload()
+            }
+            addView(webView)
+        }
+        root.addView(swipeRefresh)
         errorOverlay = buildErrorOverlay()
         root.addView(errorOverlay)
         setContentView(root)
@@ -221,6 +239,7 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                swipeRefresh.isRefreshing = false
                 if (errorOverlay.visibility == View.VISIBLE && url != null && !url.startsWith("data:")) {
                     errorOverlay.visibility = View.GONE
                 }
@@ -233,6 +252,7 @@ class MainActivity : AppCompatActivity() {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
+                    swipeRefresh.isRefreshing = false
                     val desc = error?.description?.toString().orEmpty()
                     showErrorOverlay(desc.ifBlank { "Unable to reach server." })
                 }
