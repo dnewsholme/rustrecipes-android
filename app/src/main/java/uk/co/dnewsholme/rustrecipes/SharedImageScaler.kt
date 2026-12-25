@@ -2,6 +2,7 @@ package uk.co.dnewsholme.rustrecipes
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.core.graphics.scale
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
 
@@ -43,7 +44,7 @@ object SharedImageScaler {
                 val scale = MAX_DIMENSION_PX.toFloat() / largest.toFloat()
                 val targetW = max(1, (decoded.width * scale).toInt())
                 val targetH = max(1, (decoded.height * scale).toInt())
-                Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                decoded.scale(targetW, targetH).also {
                     if (it !== decoded) decoded.recycle()
                 }
             } else {

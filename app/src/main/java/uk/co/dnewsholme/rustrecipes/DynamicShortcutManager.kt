@@ -149,6 +149,7 @@ object DynamicShortcutManager {
                     .build()
             }
             ShortcutManagerCompat.setDynamicShortcuts(context, infos)
+            merged.firstOrNull()?.let { ShortcutManagerCompat.reportShortcutUsed(context, it.id) }
         } catch (_: Exception) {
         }
     }

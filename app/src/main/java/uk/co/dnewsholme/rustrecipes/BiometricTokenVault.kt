@@ -178,9 +178,7 @@ class BiometricTokenVault(
                 @Suppress("DEPRECATION")
                 specBuilder.setUserAuthenticationValidityDurationSeconds(-1)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                specBuilder.setInvalidatedByBiometricEnrollment(true)
-            }
+            specBuilder.setInvalidatedByBiometricEnrollment(true)
 
             kpg.initialize(specBuilder.build())
             return kpg.generateKeyPair().public
