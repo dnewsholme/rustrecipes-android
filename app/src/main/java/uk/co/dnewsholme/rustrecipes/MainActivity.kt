@@ -34,7 +34,6 @@ import android.provider.Settings
 import android.text.InputType
 import android.util.Base64
 import android.util.Log
-import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -51,10 +50,8 @@ import androidx.core.view.isVisible
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -77,8 +74,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var swipeRefresh: SwipeRefreshLayout
-    private lateinit var errorOverlay: LinearLayout
+    private lateinit var errorOverlay: View
+    private lateinit var errorStatusBadge: TextView
+    private lateinit var errorTitleText: TextView
     private lateinit var errorDetailText: TextView
+    private lateinit var errorHintText: TextView
+    private lateinit var errorCodeText: TextView
     private lateinit var bleBridge: NativeBleBridge
     private lateinit var webViewBackCallback: OnBackPressedCallback
     private lateinit var cookVoiceController: CookVoiceController
@@ -98,6 +99,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private var volumeNavEnabled = false
+    private var pullToRefreshEnabled = true
     private var biometricPromptInFlight = false
     private var pageLoadedOnce = false
     private var autoCacheFallbackAttempted = false
@@ -211,9 +213,12 @@ class MainActivity : AppCompatActivity() {
             )
             setColorSchemeColors("#F59E0B".toColorInt())
             setProgressBackgroundColorSchemeColor("#161920".toColorInt())
-            setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
+            setOnChildScrollUpCallback { _, _ ->
+                !pullToRefreshEnabled || errorOverlay.isVisible || webView.scrollY > 0
+            }
             setOnRefreshListener {
-                errorOverlay.isVisible = false
+                performHaptic(18L)
+                setErrorOverlayVisible(false)
                 autoCacheFallbackAttempted = false
                 updateWebViewCacheMode(forceOffline = false)
                 webView.reload()
@@ -321,7 +326,10 @@ class MainActivity : AppCompatActivity() {
             onCanWriteNfc = ::canWriteNfc,
             onWriteNfcUri = ::beginNfcWrite,
             onShareText = ::shareViaAndroidSheet,
-            onUpdateDynamicShortcuts = { json -> DynamicShortcutManager.updateFromJson(this, json) }
+            onUpdateDynamicShortcuts = { json -> DynamicShortcutManager.updateFromJson(this, json) },
+            onPullToRefreshEnabledChanged = ::updatePullToRefreshEnabled,
+            onGetAppHealthJson = { AppHealthInspector.inspect(this).toJsonString() },
+            onOpenAppHealthAction = ::openAppHealthAction
         )
         ContextCompat.registerReceiver(
             this,
@@ -401,7 +409,7 @@ class MainActivity : AppCompatActivity() {
                 if (url != null && !url.startsWith("data:")) {
                     pageLoadedOnce = true
                     if (errorOverlay.isVisible) {
-                        errorOverlay.isVisible = false
+                        setErrorOverlayVisible(false)
                     }
                     deliverPendingSharedFile()
                 }
@@ -428,8 +436,7 @@ class MainActivity : AppCompatActivity() {
                             return
                         }
                     }
-                    val desc = error?.description?.toString().orEmpty()
-                    showErrorOverlay(desc.ifBlank { "Unable to reach server." })
+                    showErrorOverlay(error?.errorCode, error?.description?.toString())
                 }
             }
 
@@ -542,81 +549,161 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildErrorOverlay(): LinearLayout {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor("#0F1115".toColorInt())
-            setPadding(64, 64, 64, 64)
-            isVisible = false
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-        val title = TextView(this).apply {
-            setText(R.string.offline_error_title)
-            textSize = 20f
-            setTextColor("#F3F4F6".toColorInt())
-            gravity = Gravity.CENTER
-        }
-        errorDetailText = TextView(this).apply {
-            setText(R.string.offline_error_detail)
-            textSize = 14f
-            setTextColor("#9CA3AF".toColorInt())
-            gravity = Gravity.CENTER
-            setPadding(0, 16, 0, 36)
-        }
-        val retryBtn = Button(this).apply {
-            setText(R.string.action_retry)
-            setOnClickListener {
-                errorOverlay.isVisible = false
-                autoCacheFallbackAttempted = false
-                updateWebViewCacheMode(forceOffline = false)
-                val savedUrl = prefs.getString(KEY_SERVER_URL, null)
-                if (!savedUrl.isNullOrBlank()) loadUrlWithWatchdog(savedUrl)
-                else webView.reload()
+    private fun updatePullToRefreshEnabled(enabled: Boolean) {
+        pullToRefreshEnabled = enabled
+        if (::swipeRefresh.isInitialized) {
+            swipeRefresh.isEnabled = enabled && (!::errorOverlay.isInitialized || !errorOverlay.isVisible)
+            if (!enabled) {
+                swipeRefresh.isRefreshing = false
             }
         }
-        val openOfflineBtn = Button(this).apply {
-            setText(R.string.action_open_offline)
-            setOnClickListener {
-                errorOverlay.isVisible = false
-                updateWebViewCacheMode(forceOffline = true)
-                val savedUrl = prefs.getString(KEY_SERVER_URL, null)
-                if (!savedUrl.isNullOrBlank()) webView.loadUrl(savedUrl)
-                else webView.reload()
-            }
-        }
-        val openShoppingOfflineBtn = Button(this).apply {
-            setText(R.string.action_open_shopping_offline)
-            setOnClickListener {
-                errorOverlay.isVisible = false
-                updateWebViewCacheMode(forceOffline = true)
-                val savedUrl = prefs.getString(KEY_SERVER_URL, null)
-                val shoppingUrl = savedUrl?.let { ServerUrlValidator.buildRouteUrl(it, "/shopping-list") }
-                if (!shoppingUrl.isNullOrBlank()) webView.loadUrl(shoppingUrl)
-                else webView.reload()
-            }
-        }
-        val changeUrlBtn = Button(this).apply {
-            setText(R.string.action_change_server_url)
-            setOnClickListener {
-                showServerUrlDialog(canCancel = true)
-            }
-        }
-        layout.addView(title)
-        layout.addView(errorDetailText)
-        layout.addView(retryBtn)
-        layout.addView(openOfflineBtn)
-        layout.addView(openShoppingOfflineBtn)
-        layout.addView(changeUrlBtn)
-        return layout
     }
 
-    private fun showErrorOverlay(detail: String) {
-        errorDetailText.text = detail
-        errorOverlay.isVisible = true
+    private fun setErrorOverlayVisible(visible: Boolean) {
+        errorOverlay.isVisible = visible
+        if (::swipeRefresh.isInitialized) {
+            swipeRefresh.isEnabled = pullToRefreshEnabled && !visible
+            if (visible) swipeRefresh.isRefreshing = false
+        }
+    }
+
+    private fun buildErrorOverlay(): View {
+        val overlay = layoutInflater.inflate(R.layout.view_error_overlay, rootContainer, false)
+        errorStatusBadge = overlay.findViewById(R.id.error_status_badge)
+        errorTitleText = overlay.findViewById(R.id.error_title)
+        errorDetailText = overlay.findViewById(R.id.error_detail)
+        errorHintText = overlay.findViewById(R.id.error_hint)
+        errorCodeText = overlay.findViewById(R.id.error_code)
+
+        overlay.findViewById<View>(R.id.btn_error_retry).setOnClickListener {
+            setErrorOverlayVisible(false)
+            autoCacheFallbackAttempted = false
+            updateWebViewCacheMode(forceOffline = false)
+            val savedUrl = prefs.getString(KEY_SERVER_URL, null)
+            if (!savedUrl.isNullOrBlank()) loadUrlWithWatchdog(savedUrl)
+            else webView.reload()
+        }
+        overlay.findViewById<View>(R.id.btn_error_open_offline).setOnClickListener {
+            setErrorOverlayVisible(false)
+            updateWebViewCacheMode(forceOffline = true)
+            val savedUrl = prefs.getString(KEY_SERVER_URL, null)
+            if (!savedUrl.isNullOrBlank()) webView.loadUrl(savedUrl)
+            else webView.reload()
+        }
+        overlay.findViewById<View>(R.id.btn_error_open_shopping).setOnClickListener {
+            setErrorOverlayVisible(false)
+            updateWebViewCacheMode(forceOffline = true)
+            val savedUrl = prefs.getString(KEY_SERVER_URL, null)
+            val shoppingUrl = savedUrl?.let { ServerUrlValidator.buildRouteUrl(it, "/shopping-list") }
+            if (!shoppingUrl.isNullOrBlank()) webView.loadUrl(shoppingUrl)
+            else webView.reload()
+        }
+        overlay.findViewById<View>(R.id.btn_error_change_server).setOnClickListener {
+            showServerUrlDialog(canCancel = true)
+        }
+        overlay.findViewById<View>(R.id.btn_error_app_health).setOnClickListener {
+            showAppHealthDialog()
+        }
+        return overlay
+    }
+
+    private fun showErrorOverlay(errorCode: Int?, rawDescription: String?) {
+        val online = isNetworkAvailable()
+        val formatted = NetworkErrorFormatter.format(errorCode, rawDescription, online)
+        val hostLabel = NetworkErrorFormatter.extractHostLabel(prefs.getString(KEY_SERVER_URL, null))
+        val statusPrefix = getString(if (online) R.string.status_online else R.string.status_offline)
+        errorStatusBadge.text = getString(R.string.offline_status_badge_format, statusPrefix, hostLabel)
+        errorTitleText.text = formatted.title
+        errorDetailText.text = formatted.detail
+        errorHintText.text = formatted.hint
+        errorCodeText.text = formatted.codeLabel
+        errorCodeText.isVisible = formatted.codeLabel.isNotBlank()
+        setErrorOverlayVisible(true)
+    }
+
+    private fun showAppHealthDialog() {
+        val report = AppHealthInspector.inspect(this)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.dialog_app_health_title)
+            .setMessage(report.formatPlainTextReport())
+            .setPositiveButton(R.string.action_close, null)
+            .setNeutralButton(R.string.action_fix_permissions) { _, _ ->
+                openAppDetailsSettings()
+            }
+            .show()
+    }
+
+    private fun openAppDetailsSettings() {
+        try {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = "package:$packageName".toUri()
+                }
+            )
+        } catch (_: Exception) {
+            Toast.makeText(this, "Unable to open Android app settings", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openAppHealthAction(action: String) {
+        when (action) {
+            "notifications" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    permLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                    return
+                }
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        }
+                    )
+                } catch (_: Exception) {
+                    openAppDetailsSettings()
+                }
+            }
+            "exactAlarm" -> requestExactAlarmPermission()
+            "battery" -> requestBatteryOptimizationExemption()
+            "bluetooth" -> {
+                val needed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+                } else {
+                    listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                }
+                val missing = needed.filter {
+                    ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (missing.isNotEmpty()) {
+                    permLauncher.launch(missing.toTypedArray())
+                } else {
+                    try {
+                        startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                    } catch (_: Exception) {
+                        openAppDetailsSettings()
+                    }
+                }
+            }
+            "appLinks" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    try {
+                        startActivity(
+                            Intent(Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS).apply {
+                                data = "package:$packageName".toUri()
+                            }
+                        )
+                        return
+                    } catch (_: Exception) {
+                        // Fall through to app details
+                    }
+                }
+                openAppDetailsSettings()
+            }
+            "permissions" -> requestBleAndNotificationPermissions()
+            else -> openAppDetailsSettings()
+        }
     }
 
     private fun isNetworkAvailable(): Boolean {
@@ -1090,6 +1177,11 @@ class MainActivity : AppCompatActivity() {
         rootContainer.setBackgroundColor(color)
         webView.setBackgroundColor(color)
         val lightBars = SystemBarTheme.isLightColor(color) || isLight
+        if (::swipeRefresh.isInitialized) {
+            swipeRefresh.setProgressBackgroundColorSchemeColor(
+                if (lightBars) "#FFFFFF".toColorInt() else "#161920".toColorInt()
+            )
+        }
         WindowInsetsControllerCompat(window, rootContainer).apply {
             isAppearanceLightStatusBars = lightBars
             isAppearanceLightNavigationBars = lightBars
@@ -1222,9 +1314,9 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val MAIN_FRAME_TIMEOUT_MS = 4_000L
-        private const val PREFS_NAME = "rustrecipes_prefs"
-        private const val KEY_SERVER_URL = "server_url"
-        private const val KEY_BIOMETRIC_LOCK = "biometric_lock_enabled"
+        internal const val PREFS_NAME = "rustrecipes_prefs"
+        internal const val KEY_SERVER_URL = "server_url"
+        internal const val KEY_BIOMETRIC_LOCK = "biometric_lock_enabled"
         private const val KEY_BIOMETRIC_TOKEN = "biometric_api_token"
         private const val KEY_LAST_VERSION_CODE = "last_version_code"
     }

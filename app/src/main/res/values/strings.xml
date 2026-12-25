@@ -12,8 +12,17 @@
     <string name="shortcut_temps">Temps</string>
     <string name="offline_error_title">Can\'t reach your server</string>
     <string name="offline_error_detail">Check your connection or server URL and try again.</string>
+    <string name="offline_error_hint_default">You can still browse cached recipes or check app health.</string>
+    <string name="offline_status_badge_default">Offline</string>
+    <string name="offline_status_badge_format">%1$s • %2$s</string>
+    <string name="status_online">Online</string>
+    <string name="status_offline">Offline</string>
     <string name="action_retry">Retry</string>
-    <string name="action_open_offline">Open Offline</string>
+    <string name="action_open_offline">Open Offline Cache</string>
     <string name="action_open_shopping_offline">Open Shopping List (Offline)</string>
-    <string name="action_change_server_url">Change Server URL</string>
+    <string name="action_change_server_url">Change Server</string>
+    <string name="action_app_health">App Health</string>
+    <string name="dialog_app_health_title">App Health &amp; Diagnostics</string>
+    <string name="action_fix_permissions">Open App Settings</string>
+    <string name="action_close">Close</string>
 </resources>

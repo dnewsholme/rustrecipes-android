@@ -63,7 +63,10 @@ class NativeBleBridge(
     private val onCanWriteNfc: () -> Boolean,
     private val onWriteNfcUri: (String, String) -> Unit,
     private val onShareText: (String, String, String) -> Unit = { _, _, _ -> },
-    private val onUpdateDynamicShortcuts: (String) -> Unit = {}
+    private val onUpdateDynamicShortcuts: (String) -> Unit = {},
+    private val onPullToRefreshEnabledChanged: (Boolean) -> Unit = {},
+    private val onGetAppHealthJson: () -> String = { AppHealthInspector.inspect(context).toJsonString() },
+    private val onOpenAppHealthAction: (String) -> Unit = {}
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val btManager = context.getSystemService(BluetoothManager::class.java)
@@ -255,6 +258,21 @@ class NativeBleBridge(
     @JavascriptInterface
     fun updateDynamicShortcuts(shortcutsJson: String) {
         mainHandler.post { onUpdateDynamicShortcuts(shortcutsJson) }
+    }
+
+    @JavascriptInterface
+    fun setPullToRefreshEnabled(enabled: Boolean) {
+        mainHandler.post { onPullToRefreshEnabledChanged(enabled) }
+    }
+
+    @JavascriptInterface
+    fun getAppHealthJson(): String = onGetAppHealthJson()
+
+    @JavascriptInterface
+    fun openAppHealthAction(action: String) {
+        val clean = action.trim()
+        if (clean.isEmpty()) return
+        mainHandler.post { onOpenAppHealthAction(clean) }
     }
 
     fun emitBiometricLoginResult(success: Boolean, message: String? = null, token: String? = null) {

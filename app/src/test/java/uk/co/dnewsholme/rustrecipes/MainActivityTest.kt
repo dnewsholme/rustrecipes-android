@@ -64,6 +64,14 @@ class MainActivityTest {
         activity.onKeyDown(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_UP))
         activity.onKeyDown(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN))
 
+        // Branded error overlay views are inflated and wired
+        org.junit.Assert.assertNotNull(activity.findViewById<android.view.View>(R.id.error_overlay_root))
+        org.junit.Assert.assertNotNull(activity.findViewById<android.view.View>(R.id.btn_error_retry))
+        org.junit.Assert.assertNotNull(activity.findViewById<android.view.View>(R.id.btn_error_open_offline))
+        org.junit.Assert.assertNotNull(activity.findViewById<android.view.View>(R.id.btn_error_open_shopping))
+        org.junit.Assert.assertNotNull(activity.findViewById<android.view.View>(R.id.btn_error_change_server))
+        org.junit.Assert.assertNotNull(activity.findViewById<android.view.View>(R.id.btn_error_app_health))
+
         controller.pause().stop().destroy()
     }
 }

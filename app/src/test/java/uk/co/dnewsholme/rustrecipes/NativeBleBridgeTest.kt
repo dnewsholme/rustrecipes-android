@@ -55,7 +55,10 @@ class NativeBleBridgeTest {
             onSpeakText = { calledFlags.add("speak:$it") },
             onStopSpeaking = { calledFlags.add("speakStop") },
             onCanWriteNfc = { true },
-            onWriteNfcUri = { uri, _ -> calledFlags.add("nfc:$uri") }
+            onWriteNfcUri = { uri, _ -> calledFlags.add("nfc:$uri") },
+            onPullToRefreshEnabledChanged = { calledFlags.add("ptr:$it") },
+            onGetAppHealthJson = { """{"summaryStatus":"ok","issueCount":0,"checks":[]}""" },
+            onOpenAppHealthAction = { calledFlags.add("healthAction:$it") }
         )
     }
 
@@ -100,6 +103,11 @@ class NativeBleBridgeTest {
         bridge.speakText("Hello")
         bridge.stopSpeaking()
         bridge.writeNfcUri("rustrecipes://recipe/a", "A")
+        bridge.setPullToRefreshEnabled(false)
+        bridge.setPullToRefreshEnabled(true)
+        assertTrue(bridge.getAppHealthJson().contains("\"summaryStatus\":\"ok\""))
+        bridge.openAppHealthAction("notifications")
+        bridge.openAppHealthAction("   ")
         bridge.emitUiAction("markPulled")
         bridge.emitVolumeKey("up")
         bridge.emitVoiceCommand("next", "next step")
