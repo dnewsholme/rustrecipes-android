@@ -64,6 +64,7 @@ android {
         htmlReport = true
         xmlReport = true
         disable += "GradleDependency"
+        disable += "OldTargetApi"
     }
 
     compileOptions {

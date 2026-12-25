@@ -21,6 +21,8 @@ import android.nfc.tech.Ndef
 import android.nfc.tech.NdefFormatable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -81,8 +83,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webViewBackCallback: OnBackPressedCallback
     private lateinit var cookVoiceController: CookVoiceController
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
+    private val biometricVault by lazy { BiometricTokenVault() }
+    private val mainFrameTimeoutHandler = Handler(Looper.getMainLooper())
+    private val mainFrameTimeoutRunnable = Runnable {
+        if (!pageLoadedOnce && ServerUrlValidator.shouldAutoFallbackToCache(autoCacheFallbackAttempted, true)) {
+            autoCacheFallbackAttempted = true
+            updateWebViewCacheMode(forceOffline = true)
+            val savedUrl = prefs.getString(KEY_SERVER_URL, null)
+            val target = webView.url?.takeIf { it.isNotBlank() && !it.startsWith("data:") } ?: savedUrl
+            if (!target.isNullOrBlank()) {
+                webView.stopLoading()
+                webView.loadUrl(target)
+            }
+        }
+    }
     private var volumeNavEnabled = false
     private var biometricPromptInFlight = false
+    private var pageLoadedOnce = false
+    private var autoCacheFallbackAttempted = false
+    private var pendingSharedFilePayload: org.json.JSONObject? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraUri: Uri? = null
     private var networkCallbackRegistered = false
@@ -195,6 +214,8 @@ class MainActivity : AppCompatActivity() {
             setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
             setOnRefreshListener {
                 errorOverlay.isVisible = false
+                autoCacheFallbackAttempted = false
+                updateWebViewCacheMode(forceOffline = false)
                 webView.reload()
             }
             addView(webView)
@@ -237,6 +258,11 @@ class MainActivity : AppCompatActivity() {
         }
         updateWebViewCacheMode(forceOffline = false)
         registerNetworkCallback()
+        try {
+            biometricVault.migrateLegacyPlaintextIfNeeded(prefs)
+        } catch (_: Exception) {
+        }
+        DynamicShortcutManager.ensureDefaultsIfEmpty(this)
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(webView, true)
@@ -284,7 +310,7 @@ class MainActivity : AppCompatActivity() {
             onHasSavedBiometricLogin = ::hasSavedBiometricLogin,
             onPromptBiometricLogin = ::promptBiometricLogin,
             onSetBiometricToken = ::setBiometricToken,
-            onGetBiometricTokenId = { prefs.getString(KEY_BIOMETRIC_TOKEN_ID, "").orEmpty() },
+            onGetBiometricTokenId = { prefs.getString(BiometricTokenVault.KEY_BIOMETRIC_TOKEN_ID, "").orEmpty() },
             onCanScheduleExactAlarms = { TimerAlarmScheduler.canScheduleExactAlarms(this) },
             onRequestExactAlarmPermission = ::requestExactAlarmPermission,
             onIsNativeVoiceAvailable = { cookVoiceController.isAvailable() },
@@ -293,7 +319,9 @@ class MainActivity : AppCompatActivity() {
             onSpeakText = { text -> cookVoiceController.speak(text) },
             onStopSpeaking = { cookVoiceController.stopSpeaking() },
             onCanWriteNfc = ::canWriteNfc,
-            onWriteNfcUri = ::beginNfcWrite
+            onWriteNfcUri = ::beginNfcWrite,
+            onShareText = ::shareViaAndroidSheet,
+            onUpdateDynamicShortcuts = { json -> DynamicShortcutManager.updateFromJson(this, json) }
         )
         ContextCompat.registerReceiver(
             this,
@@ -369,11 +397,16 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 swipeRefresh.isRefreshing = false
+                mainFrameTimeoutHandler.removeCallbacks(mainFrameTimeoutRunnable)
+                if (url != null && !url.startsWith("data:")) {
+                    pageLoadedOnce = true
+                    if (errorOverlay.isVisible) {
+                        errorOverlay.isVisible = false
+                    }
+                    deliverPendingSharedFile()
+                }
                 if (::webViewBackCallback.isInitialized) {
                     webViewBackCallback.isEnabled = webView.canGoBack()
-                }
-                if (errorOverlay.isVisible && url != null && !url.startsWith("data:")) {
-                    errorOverlay.isVisible = false
                 }
             }
 
@@ -384,7 +417,17 @@ class MainActivity : AppCompatActivity() {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
+                    mainFrameTimeoutHandler.removeCallbacks(mainFrameTimeoutRunnable)
                     swipeRefresh.isRefreshing = false
+                    if (ServerUrlValidator.shouldAutoFallbackToCache(autoCacheFallbackAttempted, true)) {
+                        autoCacheFallbackAttempted = true
+                        updateWebViewCacheMode(forceOffline = true)
+                        val failingUrl = request.url?.toString()
+                        if (!failingUrl.isNullOrBlank()) {
+                            webView.loadUrl(failingUrl)
+                            return
+                        }
+                    }
                     val desc = error?.description?.toString().orEmpty()
                     showErrorOverlay(desc.ifBlank { "Unable to reach server." })
                 }
@@ -528,9 +571,10 @@ class MainActivity : AppCompatActivity() {
             setText(R.string.action_retry)
             setOnClickListener {
                 errorOverlay.isVisible = false
+                autoCacheFallbackAttempted = false
                 updateWebViewCacheMode(forceOffline = false)
                 val savedUrl = prefs.getString(KEY_SERVER_URL, null)
-                if (!savedUrl.isNullOrBlank()) webView.loadUrl(savedUrl)
+                if (!savedUrl.isNullOrBlank()) loadUrlWithWatchdog(savedUrl)
                 else webView.reload()
             }
         }
@@ -544,6 +588,17 @@ class MainActivity : AppCompatActivity() {
                 else webView.reload()
             }
         }
+        val openShoppingOfflineBtn = Button(this).apply {
+            setText(R.string.action_open_shopping_offline)
+            setOnClickListener {
+                errorOverlay.isVisible = false
+                updateWebViewCacheMode(forceOffline = true)
+                val savedUrl = prefs.getString(KEY_SERVER_URL, null)
+                val shoppingUrl = savedUrl?.let { ServerUrlValidator.buildRouteUrl(it, "/shopping-list") }
+                if (!shoppingUrl.isNullOrBlank()) webView.loadUrl(shoppingUrl)
+                else webView.reload()
+            }
+        }
         val changeUrlBtn = Button(this).apply {
             setText(R.string.action_change_server_url)
             setOnClickListener {
@@ -554,6 +609,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(errorDetailText)
         layout.addView(retryBtn)
         layout.addView(openOfflineBtn)
+        layout.addView(openShoppingOfflineBtn)
         layout.addView(changeUrlBtn)
         return layout
     }
@@ -592,6 +648,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        mainFrameTimeoutHandler.removeCallbacks(mainFrameTimeoutRunnable)
         if (networkCallbackRegistered) {
             try {
                 getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback)
@@ -612,13 +669,21 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun loadUrlWithWatchdog(url: String) {
+        mainFrameTimeoutHandler.removeCallbacks(mainFrameTimeoutRunnable)
+        if (webView.settings.cacheMode == WebSettings.LOAD_DEFAULT && !autoCacheFallbackAttempted) {
+            mainFrameTimeoutHandler.postDelayed(mainFrameTimeoutRunnable, MAIN_FRAME_TIMEOUT_MS)
+        }
+        webView.loadUrl(url)
+    }
+
     private fun loadInitialUrl(serverUrl: String, intent: Intent?) {
         if (!handleAuthCallbackIntent(serverUrl, intent) &&
             !handleDeepLinkIntent(serverUrl, intent) &&
             !handleOpenPathIntent(serverUrl, intent) &&
             !handleShareIntent(serverUrl, intent)
         ) {
-            webView.loadUrl(serverUrl)
+            loadUrlWithWatchdog(serverUrl)
         }
     }
 
@@ -726,6 +791,30 @@ class MainActivity : AppCompatActivity() {
         return false
     }
 
+    private fun deliverPendingSharedFile() {
+        val payload = pendingSharedFilePayload ?: return
+        pendingSharedFilePayload = null
+        webView.evaluateJavascript(
+            "window.__rrPendingSharedFile = $payload; window.__rrNativeBleEvent && window.__rrNativeBleEvent($payload);",
+            null
+        )
+    }
+
+    private fun shareViaAndroidSheet(title: String, text: String, url: String) {
+        val body = SharePayloadFormatter.buildShareBody(text, url)
+        if (body.isEmpty()) return
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            if (title.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, title.trim())
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        try {
+            startActivity(Intent.createChooser(sendIntent, SharePayloadFormatter.buildChooserTitle(title)))
+        } catch (_: Exception) {
+            Toast.makeText(this, "No app available to share", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun handleShareIntent(serverUrl: String, intent: Intent?): Boolean {
         if (intent?.action != Intent.ACTION_SEND) return false
         val kind = ServerUrlValidator.classifyShareMime(intent.type)
@@ -742,29 +831,34 @@ class MainActivity : AppCompatActivity() {
             intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
         if (streamUri != null && (kind == ServerUrlValidator.ShareKind.CSV || kind == ServerUrlValidator.ShareKind.IMAGE)) {
-            val bytes = try {
+            val rawBytes = try {
                 contentResolver.openInputStream(streamUri)?.use { it.readBytes() }
             } catch (_: Exception) {
                 null
             }
-            if (bytes != null) {
-                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                val mime = intent.type ?: if (kind == ServerUrlValidator.ShareKind.CSV) "text/csv" else "image/jpeg"
+            if (rawBytes != null) {
+                val rawMime = intent.type ?: if (kind == ServerUrlValidator.ShareKind.CSV) "text/csv" else "image/jpeg"
+                val (finalBytes, finalMime) = if (kind == ServerUrlValidator.ShareKind.IMAGE) {
+                    SharedImageScaler.prepareForBridge(rawBytes, rawMime)
+                } else {
+                    rawBytes to rawMime
+                }
+                val b64 = Base64.encodeToString(finalBytes, Base64.NO_WRAP)
                 val dest = if (kind == ServerUrlValidator.ShareKind.CSV) "/combustion" else "/"
                 val url = ServerUrlValidator.buildRouteUrl(serverUrl, dest) ?: serverUrl
-                webView.loadUrl(url)
-                webView.postDelayed({
-                    val payload = org.json.JSONObject().apply {
-                        put("type", "sharedFile")
-                        put("kind", kind.name.lowercase())
-                        put("mimeType", mime)
-                        put("dataBase64", b64)
-                    }
-                    webView.evaluateJavascript(
-                        "window.__rrPendingSharedFile = $payload; window.__rrNativeBleEvent && window.__rrNativeBleEvent($payload);",
-                        null
-                    )
-                }, 1500L)
+                val payload = org.json.JSONObject().apply {
+                    put("type", "sharedFile")
+                    put("kind", kind.name.lowercase())
+                    put("mimeType", finalMime)
+                    put("dataBase64", b64)
+                }
+                pendingSharedFilePayload = payload
+                if (pageLoadedOnce && kind == ServerUrlValidator.ShareKind.IMAGE && !webView.url.isNullOrBlank()) {
+                    deliverPendingSharedFile()
+                } else {
+                    webView.loadUrl(url)
+                    webView.postDelayed({ deliverPendingSharedFile() }, 1500L)
+                }
                 return true
             }
         }
@@ -1033,49 +1127,59 @@ class MainActivity : AppCompatActivity() {
 
     private fun canUseBiometric(): Boolean {
         val bm = BiometricManager.from(this)
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        return bm.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
+        return bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
     }
 
     private fun hasSavedBiometricLogin(): Boolean {
         return prefs.getBoolean(KEY_BIOMETRIC_LOCK, false) &&
-            !prefs.getString(KEY_BIOMETRIC_TOKEN, null).isNullOrBlank() &&
+            (biometricVault.hasEncryptedToken(prefs) || !prefs.getString(KEY_BIOMETRIC_TOKEN, null).isNullOrBlank()) &&
             canUseBiometric()
     }
 
     private fun setBiometricToken(token: String, tokenId: String): Boolean {
         if (!canUseBiometric() || token.isBlank()) return false
-        prefs.edit {
-            putBoolean(KEY_BIOMETRIC_LOCK, true)
-            putString(KEY_BIOMETRIC_TOKEN, token.trim())
-            putString(KEY_BIOMETRIC_TOKEN_ID, tokenId.trim())
-        }
-        return true
+        return biometricVault.storeToken(prefs, token, tokenId)
     }
 
     private fun setBiometricLoginEnabled(enabled: Boolean): Boolean {
         if (!enabled) {
-            prefs.edit {
-                putBoolean(KEY_BIOMETRIC_LOCK, false)
-                remove(KEY_BIOMETRIC_TOKEN)
-                remove(KEY_BIOMETRIC_TOKEN_ID)
-                remove(KEY_BIOMETRIC_SAVED_COOKIE)
-            }
+            biometricVault.clear(prefs)
             return true
         }
         return canUseBiometric()
     }
 
     private fun promptBiometricLogin() {
-        val savedToken = prefs.getString(KEY_BIOMETRIC_TOKEN, null)
-        if (savedToken.isNullOrBlank()) {
-            bleBridge.emitBiometricLoginResult(false, "No saved biometric token. Enable Biometric Sign-In in Security settings first.")
-            return
+        try {
+            biometricVault.migrateLegacyPlaintextIfNeeded(prefs)
+        } catch (_: Exception) {
         }
         if (!canUseBiometric()) {
-            bleBridge.emitBiometricLoginResult(false, "Biometrics are unavailable on this device.")
+            bleBridge.emitBiometricLoginResult(false, "Strong biometrics are unavailable on this device.")
             return
+        }
+        val cipherResult = biometricVault.createDecryptCipher(prefs)
+        val cipher = when (cipherResult) {
+            is BiometricTokenVault.DecryptCipherResult.Ready -> cipherResult.cipher
+            BiometricTokenVault.DecryptCipherResult.KeyInvalidated -> {
+                bleBridge.emitBiometricLoginResult(
+                    false,
+                    "Biometrics changed on this device. Re-enable Biometric Sign-In in Security settings."
+                )
+                return
+            }
+            BiometricTokenVault.DecryptCipherResult.Missing -> {
+                bleBridge.emitBiometricLoginResult(
+                    false,
+                    "No saved biometric token. Enable Biometric Sign-In in Security settings first."
+                )
+                return
+            }
+            is BiometricTokenVault.DecryptCipherResult.Error -> {
+                bleBridge.emitBiometricLoginResult(false, cipherResult.message)
+                return
+            }
         }
         if (biometricPromptInFlight) return
         biometricPromptInFlight = true
@@ -1086,7 +1190,16 @@ class MainActivity : AppCompatActivity() {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     biometricPromptInFlight = false
-                    bleBridge.emitBiometricLoginResult(true, token = savedToken)
+                    val unlockedCipher = result.cryptoObject?.cipher
+                    val decrypted = unlockedCipher?.let { biometricVault.decryptToken(prefs, it) }
+                    if (!decrypted.isNullOrBlank()) {
+                        bleBridge.emitBiometricLoginResult(true, token = decrypted)
+                    } else {
+                        bleBridge.emitBiometricLoginResult(
+                            false,
+                            "Unable to decrypt saved biometric token. Re-enable Biometric Sign-In in Security settings."
+                        )
+                    }
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -1101,21 +1214,18 @@ class MainActivity : AppCompatActivity() {
         )
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle("Sign in to RustRecipes")
-            .setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
-            )
+            .setNegativeButtonText("Cancel")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
             .build()
-        prompt.authenticate(info)
+        prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
     }
 
     companion object {
+        private const val MAIN_FRAME_TIMEOUT_MS = 4_000L
         private const val PREFS_NAME = "rustrecipes_prefs"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_BIOMETRIC_LOCK = "biometric_lock_enabled"
-        private const val KEY_BIOMETRIC_SAVED_COOKIE = "biometric_saved_cookie"
         private const val KEY_BIOMETRIC_TOKEN = "biometric_api_token"
-        private const val KEY_BIOMETRIC_TOKEN_ID = "biometric_api_token_id"
         private const val KEY_LAST_VERSION_CODE = "last_version_code"
     }
 }

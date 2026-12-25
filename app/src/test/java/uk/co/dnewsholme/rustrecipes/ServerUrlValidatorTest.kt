@@ -150,4 +150,11 @@ class ServerUrlValidatorTest {
             ServerUrlValidator.resolveSharedTextTarget(base, "https://blog.example.com/pie")
         )
     }
+
+    @Test
+    fun shouldAutoFallbackToCache_onlyOnceForMainFrame() {
+        org.junit.Assert.assertTrue(ServerUrlValidator.shouldAutoFallbackToCache(alreadyRetriedWithCache = false, isForMainFrame = true))
+        org.junit.Assert.assertFalse(ServerUrlValidator.shouldAutoFallbackToCache(alreadyRetriedWithCache = true, isForMainFrame = true))
+        org.junit.Assert.assertFalse(ServerUrlValidator.shouldAutoFallbackToCache(alreadyRetriedWithCache = false, isForMainFrame = false))
+    }
 }

@@ -35,12 +35,14 @@ class BackgroundSyncSchedulerTest {
             .edit()
             .putString(BackgroundSyncWorker.KEY_BG_RECIPES_JSON, "[{\"id\":\"1\"}]")
             .putString(BackgroundSyncWorker.KEY_BG_MEAL_PLAN_JSON, "[]")
+            .putString(BackgroundSyncWorker.KEY_BG_SHOPPING_LIST_JSON, "[{\"name\":\"Milk\"}]")
             .putLong(BackgroundSyncWorker.KEY_LAST_BG_SYNC_AT, 123456L)
             .putBoolean(BackgroundSyncWorker.KEY_BG_SYNC_DIRTY, true)
             .commit()
 
         val snapshot = BackgroundSyncScheduler.consumeCachedSnapshot(context)
         assertTrue(snapshot.contains("recipesJson"))
+        assertTrue(snapshot.contains("shoppingListJson"))
         assertTrue(snapshot.contains("123456"))
         assertEquals("", BackgroundSyncScheduler.consumeCachedSnapshot(context))
     }

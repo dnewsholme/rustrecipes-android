@@ -41,16 +41,22 @@ class BackgroundSyncWorker(
 
         val recipesJson = fetchJson("$serverUrl/api/v1/recipes", cookie)
         val mealPlanJson = fetchJson("$serverUrl/api/v1/meal-plan", cookie)
+        val shoppingListJson = fetchJson("$serverUrl/api/v1/shopping-list", cookie)
 
-        if (recipesJson == null && mealPlanJson == null) {
+        if (recipesJson == null && mealPlanJson == null && shoppingListJson == null) {
             return@withContext Result.retry()
         }
 
         prefs.edit {
             if (recipesJson != null) putString(KEY_BG_RECIPES_JSON, recipesJson)
             if (mealPlanJson != null) putString(KEY_BG_MEAL_PLAN_JSON, mealPlanJson)
+            if (shoppingListJson != null) putString(KEY_BG_SHOPPING_LIST_JSON, shoppingListJson)
             putLong(KEY_LAST_BG_SYNC_AT, System.currentTimeMillis())
             putBoolean(KEY_BG_SYNC_DIRTY, true)
+        }
+
+        if (mealPlanJson != null) {
+            DynamicShortcutManager.updateFromBackgroundMealPlan(applicationContext, mealPlanJson)
         }
 
         Result.success()
@@ -88,6 +94,7 @@ class BackgroundSyncWorker(
         const val KEY_LAST_BG_SYNC_AT = "last_bg_sync_at"
         const val KEY_BG_RECIPES_JSON = "bg_cached_recipes_json"
         const val KEY_BG_MEAL_PLAN_JSON = "bg_cached_meal_plan_json"
+        const val KEY_BG_SHOPPING_LIST_JSON = "bg_cached_shopping_list_json"
         const val KEY_BG_SYNC_DIRTY = "bg_sync_dirty"
         const val DEFAULT_INTERVAL_HOURS = 3L
     }
@@ -144,6 +151,7 @@ object BackgroundSyncScheduler {
         }
         val recipesRaw = prefs.getString(BackgroundSyncWorker.KEY_BG_RECIPES_JSON, null)
         val mealsRaw = prefs.getString(BackgroundSyncWorker.KEY_BG_MEAL_PLAN_JSON, null)
+        val shoppingRaw = prefs.getString(BackgroundSyncWorker.KEY_BG_SHOPPING_LIST_JSON, null)
         val syncedAt = prefs.getLong(BackgroundSyncWorker.KEY_LAST_BG_SYNC_AT, 0L)
         prefs.edit { putBoolean(BackgroundSyncWorker.KEY_BG_SYNC_DIRTY, false) }
 
@@ -151,6 +159,7 @@ object BackgroundSyncScheduler {
             put("updatedAt", syncedAt)
             if (!recipesRaw.isNullOrBlank()) put("recipesJson", recipesRaw)
             if (!mealsRaw.isNullOrBlank()) put("mealPlanJson", mealsRaw)
+            if (!shoppingRaw.isNullOrBlank()) put("shoppingListJson", shoppingRaw)
         }
         return obj.toString()
     }

@@ -149,6 +149,9 @@ object ServerUrlValidator {
         return result
     }
 
+    fun shouldAutoFallbackToCache(alreadyRetriedWithCache: Boolean, isForMainFrame: Boolean): Boolean =
+        isForMainFrame && !alreadyRetriedWithCache
+
     private fun extractHost(url: String): String? {
         return try {
             val uri = URI(url.trim())

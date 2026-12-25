@@ -163,4 +163,48 @@ class NativeBleBridgeGattTest {
         bridge.updateLiveCook("not-json")
         bridge.stopLiveCook()
     }
+
+    @Test
+    fun shareText_andUpdateDynamicShortcuts_delegateCallbacks() {
+        var shared: Triple<String, String, String>? = null
+        var shortcutsJson: String? = null
+        val customBridge = NativeBleBridge(
+            context = context,
+            webView = WebView(context),
+            requestPermissions = {},
+            onChangeServerRequested = {},
+            onCheckUpdateRequested = {},
+            onKeepScreenOnChanged = {},
+            onBatteryExemptionRequested = {},
+            onVibrateRequested = {},
+            onVolumeNavChanged = {},
+            onPrintRequested = {},
+            onPrintHtmlRequested = { _, _ -> },
+            onSystemBarThemeChanged = { _, _ -> },
+            onCanUseBiometric = { true },
+            onIsBiometricLockEnabled = { false },
+            onSetBiometricLockEnabled = { true },
+            onHasSavedBiometricLogin = { false },
+            onPromptBiometricLogin = {},
+            onSetBiometricToken = { _, _ -> true },
+            onGetBiometricTokenId = { "" },
+            onCanScheduleExactAlarms = { true },
+            onRequestExactAlarmPermission = {},
+            onIsNativeVoiceAvailable = { false },
+            onStartVoiceCommands = { false },
+            onStopVoiceCommands = {},
+            onSpeakText = {},
+            onStopSpeaking = {},
+            onCanWriteNfc = { false },
+            onWriteNfcUri = { _, _ -> },
+            onShareText = { t, x, u -> shared = Triple(t, x, u) },
+            onUpdateDynamicShortcuts = { shortcutsJson = it }
+        )
+        customBridge.shareText("Recipe", "Check it out", "https://recipes.example.com/r/1")
+        customBridge.updateDynamicShortcuts("""[{"id":"r1","title":"Pie","path":"/recipe/pie"}]""")
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        org.junit.Assert.assertEquals(Triple("Recipe", "Check it out", "https://recipes.example.com/r/1"), shared)
+        org.junit.Assert.assertEquals("""[{"id":"r1","title":"Pie","path":"/recipe/pie"}]""", shortcutsJson)
+    }
 }
