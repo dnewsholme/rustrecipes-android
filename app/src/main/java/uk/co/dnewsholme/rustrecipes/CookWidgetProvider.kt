@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import androidx.core.content.edit
 
 /**
  * Compact 2x1 home screen widget displaying the active live Combustion cook
@@ -54,11 +55,10 @@ class CookWidgetProvider : AppWidgetProvider() {
         }
 
         private fun saveAndPush(context: Context, title: String, body: String) {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_TITLE, title)
-                .putString(KEY_BODY, body)
-                .apply()
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                putString(KEY_TITLE, title)
+                putString(KEY_BODY, body)
+            }
 
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, CookWidgetProvider::class.java))

@@ -1,6 +1,7 @@
 package uk.co.dnewsholme.rustrecipes
 
 import android.content.Context
+import androidx.core.content.edit
 import android.webkit.CookieManager
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -45,12 +46,12 @@ class BackgroundSyncWorker(
             return@withContext Result.retry()
         }
 
-        val editor = prefs.edit()
-        if (recipesJson != null) editor.putString(KEY_BG_RECIPES_JSON, recipesJson)
-        if (mealPlanJson != null) editor.putString(KEY_BG_MEAL_PLAN_JSON, mealPlanJson)
-        editor.putLong(KEY_LAST_BG_SYNC_AT, System.currentTimeMillis())
-        editor.putBoolean(KEY_BG_SYNC_DIRTY, true)
-        editor.apply()
+        prefs.edit {
+            if (recipesJson != null) putString(KEY_BG_RECIPES_JSON, recipesJson)
+            if (mealPlanJson != null) putString(KEY_BG_MEAL_PLAN_JSON, mealPlanJson)
+            putLong(KEY_LAST_BG_SYNC_AT, System.currentTimeMillis())
+            putBoolean(KEY_BG_SYNC_DIRTY, true)
+        }
 
         Result.success()
     }
@@ -99,7 +100,7 @@ object BackgroundSyncScheduler {
     fun schedule(context: Context, intervalHours: Long) {
         val clamped = SystemBarTheme.clampSyncIntervalHours(intervalHours)
         val prefs = context.getSharedPreferences(BackgroundSyncWorker.PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putLong(BackgroundSyncWorker.KEY_BG_SYNC_INTERVAL_HOURS, clamped).apply()
+        prefs.edit { putLong(BackgroundSyncWorker.KEY_BG_SYNC_INTERVAL_HOURS, clamped) }
 
         val wm = WorkManager.getInstance(context)
         if (clamped == 0L) {
@@ -144,7 +145,7 @@ object BackgroundSyncScheduler {
         val recipesRaw = prefs.getString(BackgroundSyncWorker.KEY_BG_RECIPES_JSON, null)
         val mealsRaw = prefs.getString(BackgroundSyncWorker.KEY_BG_MEAL_PLAN_JSON, null)
         val syncedAt = prefs.getLong(BackgroundSyncWorker.KEY_LAST_BG_SYNC_AT, 0L)
-        prefs.edit().putBoolean(BackgroundSyncWorker.KEY_BG_SYNC_DIRTY, false).apply()
+        prefs.edit { putBoolean(BackgroundSyncWorker.KEY_BG_SYNC_DIRTY, false) }
 
         val obj = JSONObject().apply {
             put("updatedAt", syncedAt)

@@ -10,4 +10,9 @@
     <string name="shortcut_shopping">Shopping</string>
     <string name="shortcut_meal_plan">Meal Plan</string>
     <string name="shortcut_temps">Temps</string>
+    <string name="offline_error_title">Can\'t reach your server</string>
+    <string name="offline_error_detail">Check your connection or server URL and try again.</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_open_offline">Open Offline</string>
+    <string name="action_change_server_url">Change Server URL</string>
 </resources>

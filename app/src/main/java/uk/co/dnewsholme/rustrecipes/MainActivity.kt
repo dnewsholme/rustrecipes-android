@@ -9,7 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -43,6 +42,10 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import androidx.core.content.edit
+import androidx.core.graphics.toColorInt
+import androidx.core.net.toUri
+import androidx.core.view.isVisible
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -172,11 +175,11 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         rootContainer = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#0F1115"))
+            setBackgroundColor("#0F1115".toColorInt())
         }
         val root = rootContainer
         webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#0F1115"))
+            setBackgroundColor("#0F1115".toColorInt())
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -187,11 +190,11 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setColorSchemeColors(Color.parseColor("#F59E0B"))
-            setProgressBackgroundColorSchemeColor(Color.parseColor("#161920"))
+            setColorSchemeColors("#F59E0B".toColorInt())
+            setProgressBackgroundColorSchemeColor("#161920".toColorInt())
             setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
             setOnRefreshListener {
-                errorOverlay.visibility = View.GONE
+                errorOverlay.isVisible = false
                 webView.reload()
             }
             addView(webView)
@@ -223,7 +226,7 @@ class MainActivity : AppCompatActivity() {
             if (!saved.isNullOrBlank()) {
                 purgeStaleRootSessionCookie(saved)
             }
-            prefs.edit().putInt(KEY_LAST_VERSION_CODE, BuildConfig.VERSION_CODE).apply()
+            prefs.edit { putInt(KEY_LAST_VERSION_CODE, BuildConfig.VERSION_CODE) }
         }
         webView.settings.apply {
             javaScriptEnabled = true
@@ -369,8 +372,8 @@ class MainActivity : AppCompatActivity() {
                 if (::webViewBackCallback.isInitialized) {
                     webViewBackCallback.isEnabled = webView.canGoBack()
                 }
-                if (errorOverlay.visibility == View.VISIBLE && url != null && !url.startsWith("data:")) {
-                    errorOverlay.visibility = View.GONE
+                if (errorOverlay.isVisible && url != null && !url.startsWith("data:")) {
+                    errorOverlay.isVisible = false
                 }
             }
 
@@ -500,31 +503,31 @@ class MainActivity : AppCompatActivity() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#0F1115"))
+            setBackgroundColor("#0F1115".toColorInt())
             setPadding(64, 64, 64, 64)
-            visibility = View.GONE
+            isVisible = false
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
         val title = TextView(this).apply {
-            text = "Can't reach your server"
+            setText(R.string.offline_error_title)
             textSize = 20f
-            setTextColor(Color.parseColor("#F3F4F6"))
+            setTextColor("#F3F4F6".toColorInt())
             gravity = Gravity.CENTER
         }
         errorDetailText = TextView(this).apply {
-            text = "Check your connection or server URL and try again."
+            setText(R.string.offline_error_detail)
             textSize = 14f
-            setTextColor(Color.parseColor("#9CA3AF"))
+            setTextColor("#9CA3AF".toColorInt())
             gravity = Gravity.CENTER
             setPadding(0, 16, 0, 36)
         }
         val retryBtn = Button(this).apply {
-            text = "Retry"
+            setText(R.string.action_retry)
             setOnClickListener {
-                errorOverlay.visibility = View.GONE
+                errorOverlay.isVisible = false
                 updateWebViewCacheMode(forceOffline = false)
                 val savedUrl = prefs.getString(KEY_SERVER_URL, null)
                 if (!savedUrl.isNullOrBlank()) webView.loadUrl(savedUrl)
@@ -532,9 +535,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val openOfflineBtn = Button(this).apply {
-            text = "Open Offline"
+            setText(R.string.action_open_offline)
             setOnClickListener {
-                errorOverlay.visibility = View.GONE
+                errorOverlay.isVisible = false
                 updateWebViewCacheMode(forceOffline = true)
                 val savedUrl = prefs.getString(KEY_SERVER_URL, null)
                 if (!savedUrl.isNullOrBlank()) webView.loadUrl(savedUrl)
@@ -542,7 +545,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val changeUrlBtn = Button(this).apply {
-            text = "Change Server URL"
+            setText(R.string.action_change_server_url)
             setOnClickListener {
                 showServerUrlDialog(canCancel = true)
             }
@@ -557,7 +560,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showErrorOverlay(detail: String) {
         errorDetailText.text = detail
-        errorOverlay.visibility = View.VISIBLE
+        errorOverlay.isVisible = true
     }
 
     private fun isNetworkAvailable(): Boolean {
@@ -670,7 +673,7 @@ class MainActivity : AppCompatActivity() {
     private fun purgeStaleRootSessionCookie(serverUrl: String, onDone: (() -> Unit)? = null) {
         val cm = CookieManager.getInstance()
         val origin = try {
-            val u = Uri.parse(serverUrl)
+            val u = serverUrl.toUri()
             if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}" else serverUrl
         } catch (_: Exception) {
             serverUrl
@@ -702,7 +705,7 @@ class MainActivity : AppCompatActivity() {
         if (setCookie.isNotBlank()) {
             val cm = CookieManager.getInstance()
             val origin = try {
-                val u = Uri.parse(serverUrl)
+                val u = serverUrl.toUri()
                 if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}" else serverUrl
             } catch (_: Exception) {
                 serverUrl
@@ -777,7 +780,7 @@ class MainActivity : AppCompatActivity() {
         try {
             startActivity(
                 Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-                    data = Uri.parse("package:$packageName")
+                    data = "package:$packageName".toUri()
                 }
             )
         } catch (_: Exception) {
@@ -924,7 +927,7 @@ class MainActivity : AppCompatActivity() {
         try {
             startActivity(
                 Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                    data = Uri.parse("package:$packageName")
+                    data = "package:$packageName".toUri()
                 }
             )
         } catch (_: Exception) {
@@ -950,7 +953,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Connect") { _, _ ->
                 val normalized = ServerUrlValidator.normalizeHttpsUrl(input.text.toString())
                 if (normalized != null) {
-                    prefs.edit().putString(KEY_SERVER_URL, normalized).apply()
+                    prefs.edit { putString(KEY_SERVER_URL, normalized) }
                     val syncHours = prefs.getLong(
                         BackgroundSyncWorker.KEY_BG_SYNC_INTERVAL_HOURS,
                         BackgroundSyncWorker.DEFAULT_INTERVAL_HOURS
@@ -1043,22 +1046,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun setBiometricToken(token: String, tokenId: String): Boolean {
         if (!canUseBiometric() || token.isBlank()) return false
-        prefs.edit()
-            .putBoolean(KEY_BIOMETRIC_LOCK, true)
-            .putString(KEY_BIOMETRIC_TOKEN, token.trim())
-            .putString(KEY_BIOMETRIC_TOKEN_ID, tokenId.trim())
-            .apply()
+        prefs.edit {
+            putBoolean(KEY_BIOMETRIC_LOCK, true)
+            putString(KEY_BIOMETRIC_TOKEN, token.trim())
+            putString(KEY_BIOMETRIC_TOKEN_ID, tokenId.trim())
+        }
         return true
     }
 
     private fun setBiometricLoginEnabled(enabled: Boolean): Boolean {
         if (!enabled) {
-            prefs.edit()
-                .putBoolean(KEY_BIOMETRIC_LOCK, false)
-                .remove(KEY_BIOMETRIC_TOKEN)
-                .remove(KEY_BIOMETRIC_TOKEN_ID)
-                .remove(KEY_BIOMETRIC_SAVED_COOKIE)
-                .apply()
+            prefs.edit {
+                putBoolean(KEY_BIOMETRIC_LOCK, false)
+                remove(KEY_BIOMETRIC_TOKEN)
+                remove(KEY_BIOMETRIC_TOKEN_ID)
+                remove(KEY_BIOMETRIC_SAVED_COOKIE)
+            }
             return true
         }
         return canUseBiometric()

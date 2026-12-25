@@ -8,10 +8,11 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.os.Build
 import android.os.SystemClock
 import android.widget.RemoteViews
+import androidx.core.content.edit
+import androidx.core.graphics.toColorInt
 
 /**
  * BroadcastReceiver backed by AlarmManager so cooking timers keep counting down
@@ -170,11 +171,11 @@ object TimerAlarmScheduler {
         mutePrefs(context).getBoolean("muted_$timerId", false)
 
     fun setMuted(context: Context, timerId: String, muted: Boolean) {
-        mutePrefs(context).edit().putBoolean("muted_$timerId", muted).apply()
+        mutePrefs(context).edit { putBoolean("muted_$timerId", muted) }
     }
 
     fun clearMuted(context: Context, timerId: String) {
-        mutePrefs(context).edit().remove("muted_$timerId").apply()
+        mutePrefs(context).edit { remove("muted_$timerId") }
     }
 
     private const val KEY_ACTIVE_TIMER_IDS = "active_timer_ids"
@@ -191,22 +192,22 @@ object TimerAlarmScheduler {
         val prefs = mutePrefs(context)
         val ids = HashSet(prefs.getStringSet(KEY_ACTIVE_TIMER_IDS, emptySet()).orEmpty())
         ids.add(timerId)
-        prefs.edit()
-            .putStringSet(KEY_ACTIVE_TIMER_IDS, ids)
-            .putLong("trigger_at_$timerId", triggerAtMs)
-            .putString("label_$timerId", label)
-            .apply()
+        prefs.edit {
+            putStringSet(KEY_ACTIVE_TIMER_IDS, ids)
+            putLong("trigger_at_$timerId", triggerAtMs)
+            putString("label_$timerId", label)
+        }
     }
 
     fun clearScheduleMeta(context: Context, timerId: String) {
         val prefs = mutePrefs(context)
         val ids = HashSet(prefs.getStringSet(KEY_ACTIVE_TIMER_IDS, emptySet()).orEmpty())
         ids.remove(timerId)
-        prefs.edit()
-            .putStringSet(KEY_ACTIVE_TIMER_IDS, ids)
-            .remove("trigger_at_$timerId")
-            .remove("label_$timerId")
-            .apply()
+        prefs.edit {
+            putStringSet(KEY_ACTIVE_TIMER_IDS, ids)
+            remove("trigger_at_$timerId")
+            remove("label_$timerId")
+        }
     }
 
     fun extendBySeconds(context: Context, timerId: String, label: String, addSeconds: Long) {
@@ -278,7 +279,7 @@ object TimerAlarmScheduler {
             notifId,
             Notification.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_probe)
-                .setColor(Color.parseColor("#F59E0B"))
+                .setColor("#F59E0B".toColorInt())
                 .setContentTitle("Timer finished")
                 .setContentText("$label is done (muted)")
                 .setContentIntent(openIntent)
@@ -349,7 +350,7 @@ object TimerAlarmScheduler {
 
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_probe)
-            .setColor(Color.parseColor("#F59E0B"))
+            .setColor("#F59E0B".toColorInt())
             .setContentTitle(label)
             .setContentText(if (muted) "Muted" else "Cooking timer")
             .setCustomContentView(customView)

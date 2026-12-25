@@ -6,13 +6,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.net.Uri
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -69,7 +69,7 @@ object UpdateChecker {
         if (destFile.exists()) destFile.delete()
 
         val dm = context.getSystemService(DownloadManager::class.java)
-        val req = DownloadManager.Request(Uri.parse(url))
+        val req = DownloadManager.Request(url.toUri())
             .setTitle("RustRecipes Update")
             .setDescription("Downloading update APK…")
             .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, APK_FILE_NAME)

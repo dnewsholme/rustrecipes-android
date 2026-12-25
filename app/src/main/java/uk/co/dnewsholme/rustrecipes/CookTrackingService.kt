@@ -8,7 +8,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -17,6 +16,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.toColorInt
 
 /**
  * Foreground service keeping native BluetoothGatt cooking sessions alive with the screen off.
@@ -240,7 +240,7 @@ class CookTrackingService : Service() {
         )
         val notif = Notification.Builder(this, ALARM_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_probe)
-            .setColor(Color.parseColor("#EF4444"))
+            .setColor("#EF4444".toColorInt())
             .setContentTitle(title)
             .setContentText(message)
             .setContentIntent(openIntent)
@@ -305,7 +305,7 @@ class CookTrackingService : Service() {
 
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_probe)
-            .setColor(Color.parseColor("#F59E0B"))
+            .setColor("#F59E0B".toColorInt())
             .setContentTitle(title)
             .setContentText(contentText)
             .setContentIntent(openIntent)
@@ -335,8 +335,8 @@ class CookTrackingService : Service() {
                 .setProgress(segments.totalProgress)
                 .setProgressSegments(
                     listOf(
-                        Notification.ProgressStyle.Segment(80).setColor(Color.parseColor("#F59E0B")),
-                        Notification.ProgressStyle.Segment(20).setColor(Color.parseColor("#10B981"))
+                        Notification.ProgressStyle.Segment(80).setColor("#F59E0B".toColorInt()),
+                        Notification.ProgressStyle.Segment(20).setColor("#10B981".toColorInt())
                     )
                 )
             builder.setStyle(progressStyle)

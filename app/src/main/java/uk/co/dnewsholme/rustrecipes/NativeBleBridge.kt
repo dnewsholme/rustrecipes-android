@@ -22,6 +22,7 @@ import android.util.Base64
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.core.util.size
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -357,7 +358,7 @@ class NativeBleBridge(
                 val mfg = result.scanRecord?.manufacturerSpecificData
                 val mfgObj = JSONObject()
                 if (mfg != null) {
-                    for (i in 0 until mfg.size()) {
+                    for (i in 0 until mfg.size) {
                         val id = mfg.keyAt(i)
                         val bytes = mfg.valueAt(i)
                         mfgObj.put(id.toString(), Base64.encodeToString(bytes, Base64.NO_WRAP))

@@ -63,6 +63,7 @@ android {
         sarifReport = true
         htmlReport = true
         xmlReport = true
+        disable += "GradleDependency"
     }
 
     compileOptions {
@@ -87,7 +88,7 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.16.0")
+    implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("androidx.webkit:webkit:1.13.0")
