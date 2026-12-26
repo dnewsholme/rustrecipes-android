@@ -77,7 +77,7 @@ import java.security.SecureRandom
 class MainActivity : AppCompatActivity() {
 
     private lateinit var rootContainer: FrameLayout
-    private lateinit var webView: WebView
+    internal lateinit var webView: WebView
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var errorOverlay: View
     private lateinit var errorStatusBadge: TextView
@@ -114,8 +114,23 @@ class MainActivity : AppCompatActivity() {
     private var networkCallbackRegistered = false
     private var pendingNfcWriteUri: String? = null
     private var nfcWriteDialog: AlertDialog? = null
-    internal var pendingAuthState: String? = null
-    internal var pendingAuthStateCreatedAtMs: Long = 0L
+    internal var pendingAuthState: String?
+        get() = prefs.getString(KEY_PENDING_AUTH_STATE, null)
+        set(value) {
+            prefs.edit {
+                if (value == null) remove(KEY_PENDING_AUTH_STATE)
+                else putString(KEY_PENDING_AUTH_STATE, value)
+            }
+        }
+    internal var pendingAuthStateCreatedAtMs: Long
+        get() = prefs.getLong(KEY_PENDING_AUTH_STATE_CREATED_AT, 0L)
+        set(value) {
+            prefs.edit {
+                if (value <= 0L) remove(KEY_PENDING_AUTH_STATE_CREATED_AT)
+                else putLong(KEY_PENDING_AUTH_STATE_CREATED_AT, value)
+            }
+        }
+    private var flushCookiesOnNextPageFinish = false
     private var manualScreenSecureOverride: Boolean? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -431,6 +446,10 @@ class MainActivity : AppCompatActivity() {
                 updateScreenSecureForUrl(url)
                 if (url != null && !url.startsWith("data:")) {
                     pageLoadedOnce = true
+                    if (flushCookiesOnNextPageFinish) {
+                        flushCookiesOnNextPageFinish = false
+                        CookieManager.getInstance().flush()
+                    }
                     if (errorOverlay.isVisible) {
                         setErrorOverlayVisible(false)
                     }
@@ -485,6 +504,15 @@ class MainActivity : AppCompatActivity() {
                         return true
                     }
                     return false
+                }
+                if (scheme == "rustrecipes" && url.host == "auth") {
+                    if (request.isForMainFrame) {
+                        val savedUrl = prefs.getString(KEY_SERVER_URL, null)
+                        if (!savedUrl.isNullOrBlank()) {
+                            handleAuthCallbackUri(savedUrl, url)
+                        }
+                    }
+                    return true
                 }
                 if (!ServerUrlValidator.isAllowedExternalScheme(scheme) || !request.hasGesture()) {
                     return true
@@ -889,8 +917,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun handleAuthCallbackIntent(serverUrl: String, intent: Intent?): Boolean {
-        val data = intent?.data ?: return false
-        if (data.scheme != "rustrecipes" || data.host != "auth") return false
+        return handleAuthCallbackUri(serverUrl, intent?.data)
+    }
+
+    internal fun handleAuthCallbackUri(serverUrl: String, data: Uri?): Boolean {
+        if (data == null || data.scheme != "rustrecipes" || data.host != "auth") return false
+        val path = data.path
+        if (!path.isNullOrEmpty() && path != "/callback") return false
         val code = data.getQueryParameter("code")
         if (code.isNullOrBlank()) {
             Log.w("RustRecipesAuth", "Rejected auth callback missing authorization code")
@@ -920,6 +953,7 @@ class MainActivity : AppCompatActivity() {
         Log.i("RustRecipesAuth", "callback received verified one-time code, purging stale cookies & exchanging via HTTP")
         val exchangeUrl = ServerUrlValidator.buildRouteUrl(serverUrl, "/login/mobile-exchange?code=${Uri.encode(code)}")
             ?: return false
+        flushCookiesOnNextPageFinish = true
         purgeStaleRootSessionCookie(serverUrl) {
             runOnUiThread { webView.loadUrl(exchangeUrl) }
         }
@@ -1431,6 +1465,8 @@ class MainActivity : AppCompatActivity() {
         internal const val KEY_BIOMETRIC_LOCK = "biometric_lock_enabled"
         private const val KEY_BIOMETRIC_TOKEN = "biometric_api_token"
         private const val KEY_LAST_VERSION_CODE = "last_version_code"
+        private const val KEY_PENDING_AUTH_STATE = "pending_auth_state"
+        private const val KEY_PENDING_AUTH_STATE_CREATED_AT = "pending_auth_state_created_at_ms"
 
         internal fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
             val out = ByteArrayOutputStream()

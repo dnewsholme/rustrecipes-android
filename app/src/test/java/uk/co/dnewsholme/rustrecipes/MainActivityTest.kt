@@ -4,12 +4,19 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.view.KeyEvent
+import android.webkit.WebResourceRequest
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.testing.WorkManagerTestInitHelper
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -19,6 +26,7 @@ class MainActivityTest {
     @Before
     fun setUp() {
         val context: Context = ApplicationProvider.getApplicationContext()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
         context.getSharedPreferences("rustrecipes_prefs", Context.MODE_PRIVATE)
             .edit()
             .putString("server_url", "https://recipes.example.com")
@@ -137,5 +145,91 @@ class MainActivityTest {
 
         val tooLarge = java.io.ByteArrayInputStream(ByteArray(17) { 1 })
         org.junit.Assert.assertNull(MainActivity.readBoundedBytes(tooLarge, 16))
+    }
+
+    @Test
+    fun webViewClient_handlesMainFrameAuthCallbackWithoutGesture() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        val state = activity.issuePendingAuthState()
+        val request = fakeWebResourceRequest(
+            url = "rustrecipes://auth/callback?code=m_test123&state=$state",
+            forMainFrame = true,
+            gesture = false
+        )
+
+        val shadowActivity = Shadows.shadowOf(activity)
+        shadowActivity.clearNextStartedActivities()
+        val handled = activity.webView.webViewClient.shouldOverrideUrlLoading(activity.webView, request)
+        assertTrue(handled)
+        assertNull(activity.pendingAuthState)
+        assertNull(shadowActivity.nextStartedActivity)
+
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun webViewClient_ignoresSubframeAuthCallbackWithoutConsumingState() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        val state = activity.issuePendingAuthState()
+        val request = fakeWebResourceRequest(
+            url = "rustrecipes://auth/callback?code=m_test123&state=$state",
+            forMainFrame = false,
+            gesture = false
+        )
+
+        val handled = activity.webView.webViewClient.shouldOverrideUrlLoading(activity.webView, request)
+        assertTrue(handled)
+        assertEquals(state, activity.pendingAuthState)
+
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun authCallback_survivesActivityRecreation() {
+        val server = "https://recipes.example.com"
+        val firstController = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val state = firstController.get().issuePendingAuthState()
+        firstController.pause().stop().destroy()
+
+        val secondController = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val recreated = secondController.get()
+        val intent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("rustrecipes://auth/callback?code=m_recreated&state=$state")
+        )
+        assertTrue(recreated.handleAuthCallbackIntent(server, intent))
+        assertNull(recreated.pendingAuthState)
+
+        secondController.pause().stop().destroy()
+    }
+
+    @Test
+    fun authCallback_rejectsUnexpectedAuthPath() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        val state = activity.issuePendingAuthState()
+        val intent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("rustrecipes://auth/other?code=m_123&state=$state")
+        )
+
+        assertFalse(activity.handleAuthCallbackIntent("https://recipes.example.com", intent))
+
+        controller.pause().stop().destroy()
+    }
+
+    private fun fakeWebResourceRequest(
+        url: String,
+        forMainFrame: Boolean,
+        gesture: Boolean
+    ): WebResourceRequest = object : WebResourceRequest {
+        override fun getUrl(): Uri = Uri.parse(url)
+        override fun isForMainFrame(): Boolean = forMainFrame
+        override fun isRedirect(): Boolean = true
+        override fun hasGesture(): Boolean = gesture
+        override fun getMethod(): String = "GET"
+        override fun getRequestHeaders(): MutableMap<String, String> = mutableMapOf()
     }
 }
