@@ -66,8 +66,10 @@ class NativeBleBridgeGattTest {
             onSpeakText = {},
             onStopSpeaking = {},
             onCanWriteNfc = { false },
-            onWriteNfcUri = { _, _ -> }
+            onWriteNfcUri = { _, _ -> },
+            currentServerUrlProvider = { "https://recipes.example.com" }
         )
+        bridge.currentUrlProvider = { "https://recipes.example.com/combustion" }
     }
 
     @Test
@@ -198,8 +200,10 @@ class NativeBleBridgeGattTest {
             onCanWriteNfc = { false },
             onWriteNfcUri = { _, _ -> },
             onShareText = { t, x, u -> shared = Triple(t, x, u) },
-            onUpdateDynamicShortcuts = { shortcutsJson = it }
+            onUpdateDynamicShortcuts = { shortcutsJson = it },
+            currentServerUrlProvider = { "https://recipes.example.com" }
         )
+        customBridge.currentUrlProvider = { "https://recipes.example.com/recipe/pie" }
         customBridge.shareText("Recipe", "Check it out", "https://recipes.example.com/r/1")
         customBridge.updateDynamicShortcuts("""[{"id":"r1","title":"Pie","path":"/recipe/pie"}]""")
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()

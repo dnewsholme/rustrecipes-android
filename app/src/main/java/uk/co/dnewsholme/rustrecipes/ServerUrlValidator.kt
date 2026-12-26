@@ -16,20 +16,87 @@ object ServerUrlValidator {
         data class StartTimer(val seconds: Long, val label: String) : DeepLinkResult()
     }
 
+    private val RECIPE_SLUG_REGEX = Regex("^[A-Za-z0-9_-]+$")
+    private val ALLOWED_EXTERNAL_SCHEMES = setOf("mailto", "tel")
+    private val SENSITIVE_PATH_SEGMENTS = listOf("/login", "/settings", "/security")
+
+    private fun hasControlChars(value: String): Boolean =
+        value.any { it.code < 0x20 || it.code == 0x7F }
+
+    private fun hasUnsafePathChars(path: String): Boolean {
+        if (hasControlChars(path) || path.contains('\\') || path.contains("//")) return true
+        val pathOnly = path.substringBefore('?').substringBefore('#')
+        val decoded = try {
+            URLDecoder.decode(pathOnly, Charsets.UTF_8.name())
+        } catch (_: Exception) {
+            return true
+        }
+        if (hasControlChars(decoded) || decoded.contains('\\') || decoded.contains("//")) return true
+        val segments = decoded.split('/')
+        return segments.any { it == ".." }
+    }
+
+    private fun effectiveHttpsPort(uri: URI): Int = if (uri.port == -1) 443 else uri.port
+
     fun normalizeHttpsUrl(raw: String): String? {
+        if (hasControlChars(raw)) return null
         val trimmed = raw.trim().trimEnd('/')
-        if (!trimmed.startsWith("https://", ignoreCase = true)) return null
-        val withoutScheme = trimmed.substring(8)
-        if (withoutScheme.isBlank() || withoutScheme.contains(" ")) return null
-        return "https://$withoutScheme"
+        if (trimmed.isEmpty() || trimmed.contains('\\')) return null
+        if (trimmed.contains(' ')) return null
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            return null
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true)) return null
+        val host = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
+        if (uri.userInfo != null || uri.rawQuery != null || uri.rawFragment != null) return null
+        val port = uri.port
+        if (port != -1 && (port <= 0 || port > 65535)) return null
+        val path = (uri.rawPath ?: "").trimEnd('/')
+        if (path.isNotEmpty() && hasUnsafePathChars(path)) return null
+        val portPart = if (port == -1 || port == 443) "" else ":$port"
+        return "https://$host$portPart$path"
+    }
+
+    /**
+     * Returns true if [targetUrl] uses HTTPS with the exact same host, normalized port (443 default),
+     * and stays within the normalized base path boundary of [serverUrl]
+     * (e.g., `/recipes` matches `/recipes` and `/recipes/...`, NOT `/recipes-other` or `/other`).
+     */
+    fun isSameOriginAndBasePath(serverUrl: String, targetUrl: String?): Boolean {
+        val normalizedBase = normalizeHttpsUrl(serverUrl) ?: return false
+        if (targetUrl != null && hasControlChars(targetUrl)) return false
+        val rawTarget = targetUrl?.trim().orEmpty()
+        if (rawTarget.isEmpty() || rawTarget.contains('\\')) return false
+        val serverUri = try { URI(normalizedBase) } catch (_: Exception) { return false }
+        val targetUri = try { URI(rawTarget) } catch (_: Exception) { return false }
+        if (!targetUri.scheme.equals("https", ignoreCase = true)) return false
+        if (targetUri.userInfo != null) return false
+        val serverHost = serverUri.host ?: return false
+        val targetHost = targetUri.host ?: return false
+        if (!serverHost.equals(targetHost, ignoreCase = true)) return false
+        if (effectiveHttpsPort(serverUri) != effectiveHttpsPort(targetUri)) return false
+
+        val basePath = (serverUri.rawPath ?: "").trimEnd('/')
+        val targetRawPath = targetUri.rawPath ?: ""
+        if (targetRawPath.isNotEmpty() && hasUnsafePathChars(targetRawPath)) return false
+        val targetNormalizedPath = targetUri.normalize().rawPath ?: ""
+        if (basePath.isEmpty()) {
+            return targetNormalizedPath.isEmpty() || targetNormalizedPath.startsWith("/")
+        }
+        return targetNormalizedPath == basePath || targetNormalizedPath.startsWith("$basePath/")
     }
 
     fun buildRouteUrl(serverUrl: String, path: String?): String? {
         val base = normalizeHttpsUrl(serverUrl) ?: return null
+        if (path != null && hasControlChars(path)) return null
         val clean = path?.trim().orEmpty()
         if (clean.isEmpty() || clean == "/") return base
+        if (hasUnsafePathChars(clean)) return null
         val normalized = if (clean.startsWith("/")) clean else "/$clean"
-        return "$base$normalized"
+        val candidate = "$base$normalized"
+        return if (isSameOriginAndBasePath(base, candidate)) candidate else null
     }
 
     fun buildShareTargetUrl(serverUrl: String, sharedText: String): String? {
@@ -60,6 +127,33 @@ object ServerUrlValidator {
         return serverHost.equals(targetHost, ignoreCase = true)
     }
 
+    fun isAllowedExternalScheme(scheme: String?): Boolean =
+        scheme?.lowercase()?.let { it in ALLOWED_EXTERNAL_SCHEMES } == true
+
+    fun isValidNfcWriteUri(serverUrl: String?, uri: String): Boolean {
+        val clean = uri.trim()
+        if (clean.isEmpty() || hasControlChars(clean)) return false
+        if (clean.startsWith("rustrecipes://", ignoreCase = true)) {
+            val parsed = try { URI(clean) } catch (_: Exception) { return false }
+            val host = parsed.host?.lowercase().orEmpty()
+            return host.isNotEmpty() && host != "auth"
+        }
+        return !serverUrl.isNullOrBlank() && isSameOriginAndBasePath(serverUrl, clean)
+    }
+
+    fun isSensitiveRoute(url: String?): Boolean {
+        val raw = url?.trim().orEmpty()
+        if (raw.isEmpty()) return false
+        val path = try {
+            URI(raw).rawPath?.lowercase().orEmpty()
+        } catch (_: Exception) {
+            return false
+        }
+        return SENSITIVE_PATH_SEGMENTS.any { seg ->
+            path == seg || path.endsWith(seg) || path.contains("$seg/")
+        }
+    }
+
     /**
      * Returns true when WebView should prefer cached responses (offline or manual Open Offline).
      */
@@ -70,15 +164,16 @@ object ServerUrlValidator {
     fun resolveSharedTextTarget(serverUrl: String, sharedText: String): String? {
         val text = sharedText.trim()
         if (text.isEmpty()) return null
-        if (text.startsWith("https://", ignoreCase = true) && isSameHost(serverUrl, text)) {
+        if (text.startsWith("https://", ignoreCase = true) && isSameOriginAndBasePath(serverUrl, text)) {
             return text
         }
         return buildShareTargetUrl(serverUrl, text)
     }
 
     fun resolveDeepLink(serverUrl: String, uriString: String?): DeepLinkResult? {
+        if (uriString != null && hasControlChars(uriString)) return null
         val raw = uriString?.trim().orEmpty()
-        if (raw.isEmpty()) return null
+        if (raw.isEmpty() || raw.contains('\\')) return null
         val uri = try {
             URI(raw)
         } catch (_: Exception) {
@@ -86,7 +181,8 @@ object ServerUrlValidator {
         }
         val scheme = uri.scheme?.lowercase().orEmpty()
         if (scheme == "https") {
-            return if (isSameHost(serverUrl, raw)) DeepLinkResult.Route(raw) else null
+            if (uri.rawPath?.isNotEmpty() == true && hasUnsafePathChars(uri.rawPath)) return null
+            return if (isSameOriginAndBasePath(serverUrl, raw)) DeepLinkResult.Route(raw) else null
         }
         if (scheme != "rustrecipes") return null
 
@@ -97,7 +193,7 @@ object ServerUrlValidator {
         return when (host) {
             "recipe" -> {
                 val slug = uri.path?.trim()?.trimStart('/').orEmpty()
-                if (slug.isEmpty()) return null
+                if (slug.isEmpty() || !RECIPE_SLUG_REGEX.matches(slug)) return null
                 val url = buildRouteUrl(serverUrl, "/recipe/$slug") ?: return null
                 DeepLinkResult.Route(url)
             }

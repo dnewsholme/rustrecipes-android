@@ -58,8 +58,11 @@ class NativeBleBridgeTest {
             onWriteNfcUri = { uri, _ -> calledFlags.add("nfc:$uri") },
             onPullToRefreshEnabledChanged = { calledFlags.add("ptr:$it") },
             onGetAppHealthJson = { """{"summaryStatus":"ok","issueCount":0,"checks":[]}""" },
-            onOpenAppHealthAction = { calledFlags.add("healthAction:$it") }
+            onOpenAppHealthAction = { calledFlags.add("healthAction:$it") },
+            onSetScreenSecureChanged = { calledFlags.add("secure:$it") },
+            currentServerUrlProvider = { "https://recipes.example.com/recipes" }
         )
+        bridge.currentUrlProvider = { "https://recipes.example.com/recipes/cook" }
     }
 
     @Test
@@ -105,6 +108,8 @@ class NativeBleBridgeTest {
         bridge.writeNfcUri("rustrecipes://recipe/a", "A")
         bridge.setPullToRefreshEnabled(false)
         bridge.setPullToRefreshEnabled(true)
+        bridge.setScreenSecure(true)
+        bridge.setScreenSecure(false)
         assertTrue(bridge.getAppHealthJson().contains("\"summaryStatus\":\"ok\""))
         bridge.openAppHealthAction("notifications")
         bridge.openAppHealthAction("   ")
@@ -116,5 +121,35 @@ class NativeBleBridgeTest {
         bridge.emitVoiceState(false, "denied")
         bridge.emitBiometricLoginResult(true, token = "abc")
         bridge.cleanup()
+    }
+
+    @Test
+    fun bridgeMethods_rejectUntrustedOrigins() {
+        bridge.currentUrlProvider = { "https://evil.example.com/recipes" }
+        assertFalse(bridge.canUseBiometric())
+        assertFalse(bridge.isBiometricLockEnabled())
+        assertFalse(bridge.setBiometricLockEnabled(true))
+        assertFalse(bridge.hasSavedBiometricLogin())
+        assertFalse(bridge.setBiometricToken("secret", "tok-1"))
+        assertEquals("", bridge.getBiometricTokenId())
+        assertEquals("", bridge.consumeBackgroundSyncSnapshot())
+        assertEquals(0, bridge.getBackgroundSyncIntervalHours())
+        assertEquals(0L, bridge.getLastBackgroundSyncAt())
+        assertEquals("", bridge.getAppHealthJson())
+        assertFalse(bridge.canScheduleExactAlarms())
+        assertFalse(bridge.canWriteNfc())
+        assertFalse(bridge.startVoiceCommands())
+
+        bridge.changeServerUrl()
+        bridge.promptBiometricLogin()
+        bridge.printHtml("<p>x</p>", "Job")
+        bridge.writeNfcUri("rustrecipes://recipe/a", "A")
+        bridge.setScreenSecure(true)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(calledFlags.isEmpty())
+
+        // Base-path prefix confusion (/recipes-other) must also be rejected
+        bridge.currentUrlProvider = { "https://recipes.example.com/recipes-other" }
+        assertFalse(bridge.canUseBiometric())
     }
 }

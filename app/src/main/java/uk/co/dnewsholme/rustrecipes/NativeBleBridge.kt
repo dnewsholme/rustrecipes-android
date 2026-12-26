@@ -66,11 +66,51 @@ class NativeBleBridge(
     private val onUpdateDynamicShortcuts: (String) -> Unit = {},
     private val onPullToRefreshEnabledChanged: (Boolean) -> Unit = {},
     private val onGetAppHealthJson: () -> String = { AppHealthInspector.inspect(context).toJsonString() },
-    private val onOpenAppHealthAction: (String) -> Unit = {}
+    private val onOpenAppHealthAction: (String) -> Unit = {},
+    private val onSetScreenSecureChanged: (Boolean) -> Unit = {},
+    private val currentServerUrlProvider: () -> String? = {
+        context.getSharedPreferences(BackgroundSyncWorker.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(BackgroundSyncWorker.KEY_SERVER_URL, null)
+    }
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    internal var currentUrlProvider: () -> String? = { webView.url }
     private val btManager = context.getSystemService(BluetoothManager::class.java)
     private val adapter: BluetoothAdapter? get() = btManager?.adapter
+
+    private fun isTrustedUrl(url: String?): Boolean {
+        val serverUrl = currentServerUrlProvider() ?: return false
+        return ServerUrlValidator.isSameOriginAndBasePath(serverUrl, url)
+    }
+
+    internal fun requireTrustedOrigin(): Boolean {
+        val currentUrl = if (Looper.myLooper() == Looper.getMainLooper()) {
+            currentUrlProvider()
+        } else {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            var url: String? = null
+            val posted = mainHandler.post {
+                try {
+                    url = currentUrlProvider()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            if (!posted) return false
+            try {
+                if (!latch.await(2L, java.util.concurrent.TimeUnit.SECONDS)) return false
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+            url
+        }
+        val trusted = isTrustedUrl(currentUrl)
+        if (!trusted) {
+            Log.w("RustRecipesBridge", "Rejected bridge call from untrusted origin")
+        }
+        return trusted
+    }
 
     internal var gatt: BluetoothGatt? = null
     private var scanCallback: ScanCallback? = null
@@ -93,64 +133,82 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun changeServerUrl() {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onChangeServerRequested() }
     }
 
     @JavascriptInterface
     fun checkForUpdate() {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onCheckUpdateRequested() }
     }
 
     @JavascriptInterface
     fun ensurePermissions() {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { requestPermissions() }
     }
 
     @JavascriptInterface
     fun setKeepScreenOn(enabled: Boolean) {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onKeepScreenOnChanged(enabled) }
     }
 
     @JavascriptInterface
+    fun setScreenSecure(enabled: Boolean) {
+        if (!requireTrustedOrigin()) return
+        mainHandler.post { onSetScreenSecureChanged(enabled) }
+    }
+
+    @JavascriptInterface
     fun requestBatteryOptimizationExemption() {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onBatteryExemptionRequested() }
     }
 
     @JavascriptInterface
     fun triggerCookAlarm(title: String, message: String) {
+        if (!requireTrustedOrigin()) return
         CookTrackingService.triggerAlarm(context, title, message)
     }
 
     @JavascriptInterface
     fun muteCookAlarm() {
+        if (!requireTrustedOrigin()) return
         CookTrackingService.muteAlarm(context)
     }
 
     @JavascriptInterface
     fun vibrate(durationMs: Long) {
+        if (!requireTrustedOrigin()) return
         val clamped = durationMs.coerceIn(10L, 500L)
         mainHandler.post { onVibrateRequested(clamped) }
     }
 
     @JavascriptInterface
     fun setVolumeNavEnabled(enabled: Boolean) {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onVolumeNavChanged(enabled) }
     }
 
     @JavascriptInterface
     fun printCurrentPage(jobName: String) {
+        if (!requireTrustedOrigin()) return
         val safeName = jobName.trim().ifBlank { "RustRecipes" }
         mainHandler.post { onPrintRequested(safeName) }
     }
 
     @JavascriptInterface
     fun printHtml(html: String, jobName: String) {
+        if (!requireTrustedOrigin()) return
         val safeName = jobName.trim().ifBlank { "RustRecipes Report" }
         mainHandler.post { onPrintHtmlRequested(html, safeName) }
     }
 
     @JavascriptInterface
     fun scheduleTimer(timerId: String, label: String, durationSeconds: Long) {
+        if (!requireTrustedOrigin()) return
         android.util.Log.i("RustRecipesTimer", "bridge scheduleTimer id=$timerId secs=$durationSeconds")
         mainHandler.post {
             try {
@@ -163,6 +221,7 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun cancelTimer(timerId: String) {
+        if (!requireTrustedOrigin()) return
         android.util.Log.i("RustRecipesTimer", "bridge cancelTimer id=$timerId")
         mainHandler.post {
             try {
@@ -175,6 +234,7 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun setTimerMuted(timerId: String, muted: Boolean) {
+        if (!requireTrustedOrigin()) return
         android.util.Log.i("RustRecipesTimer", "bridge setTimerMuted id=$timerId muted=$muted")
         mainHandler.post {
             try {
@@ -186,106 +246,154 @@ class NativeBleBridge(
     }
 
     @JavascriptInterface
-    fun canScheduleExactAlarms(): Boolean = onCanScheduleExactAlarms()
+    fun canScheduleExactAlarms(): Boolean {
+        if (!requireTrustedOrigin()) return false
+        return onCanScheduleExactAlarms()
+    }
 
     @JavascriptInterface
     fun requestExactAlarmPermission() {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onRequestExactAlarmPermission() }
     }
 
     @JavascriptInterface
-    fun isNativeVoiceAvailable(): Boolean = onIsNativeVoiceAvailable()
+    fun isNativeVoiceAvailable(): Boolean {
+        if (!requireTrustedOrigin()) return false
+        return onIsNativeVoiceAvailable()
+    }
 
     @JavascriptInterface
-    fun startVoiceCommands(): Boolean = onStartVoiceCommands()
+    fun startVoiceCommands(): Boolean {
+        if (!requireTrustedOrigin()) return false
+        return onStartVoiceCommands()
+    }
 
     @JavascriptInterface
     fun stopVoiceCommands() {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onStopVoiceCommands() }
     }
 
     @JavascriptInterface
     fun speakText(text: String) {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onSpeakText(text) }
     }
 
     @JavascriptInterface
     fun stopSpeaking() {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onStopSpeaking() }
     }
 
     @JavascriptInterface
-    fun canWriteNfc(): Boolean = onCanWriteNfc()
+    fun canWriteNfc(): Boolean {
+        if (!requireTrustedOrigin()) return false
+        return onCanWriteNfc()
+    }
 
     @JavascriptInterface
     fun writeNfcUri(uri: String, label: String) {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onWriteNfcUri(uri, label) }
     }
 
     @JavascriptInterface
     fun setSystemBarTheme(bgHex: String, isLight: Boolean) {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onSystemBarThemeChanged(bgHex, isLight) }
     }
 
     @JavascriptInterface
-    fun canUseBiometric(): Boolean = onCanUseBiometric()
+    fun canUseBiometric(): Boolean {
+        if (!requireTrustedOrigin()) return false
+        return onCanUseBiometric()
+    }
 
     @JavascriptInterface
-    fun isBiometricLockEnabled(): Boolean = onIsBiometricLockEnabled()
+    fun isBiometricLockEnabled(): Boolean {
+        if (!requireTrustedOrigin()) return false
+        return onIsBiometricLockEnabled()
+    }
 
     @JavascriptInterface
-    fun setBiometricLockEnabled(enabled: Boolean): Boolean = onSetBiometricLockEnabled(enabled)
+    fun setBiometricLockEnabled(enabled: Boolean): Boolean {
+        if (!requireTrustedOrigin()) return false
+        return onSetBiometricLockEnabled(enabled)
+    }
 
     @JavascriptInterface
-    fun hasSavedBiometricLogin(): Boolean = onHasSavedBiometricLogin()
+    fun hasSavedBiometricLogin(): Boolean {
+        if (!requireTrustedOrigin()) return false
+        return onHasSavedBiometricLogin()
+    }
 
     @JavascriptInterface
     fun promptBiometricLogin() {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onPromptBiometricLogin() }
     }
 
     @JavascriptInterface
-    fun setBiometricToken(token: String, tokenId: String): Boolean = onSetBiometricToken(token, tokenId)
+    fun setBiometricToken(token: String, tokenId: String): Boolean {
+        if (!requireTrustedOrigin()) return false
+        return onSetBiometricToken(token, tokenId)
+    }
 
     @JavascriptInterface
-    fun getBiometricTokenId(): String = onGetBiometricTokenId()
+    fun getBiometricTokenId(): String {
+        if (!requireTrustedOrigin()) return ""
+        return onGetBiometricTokenId()
+    }
 
     @JavascriptInterface
     fun shareText(title: String, text: String, url: String) {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onShareText(title, text, url) }
     }
 
     @JavascriptInterface
     fun updateDynamicShortcuts(shortcutsJson: String) {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onUpdateDynamicShortcuts(shortcutsJson) }
     }
 
     @JavascriptInterface
     fun setPullToRefreshEnabled(enabled: Boolean) {
+        if (!requireTrustedOrigin()) return
         mainHandler.post { onPullToRefreshEnabledChanged(enabled) }
     }
 
     @JavascriptInterface
-    fun getAppHealthJson(): String = onGetAppHealthJson()
+    fun getAppHealthJson(): String {
+        if (!requireTrustedOrigin()) return ""
+        return onGetAppHealthJson()
+    }
 
     @JavascriptInterface
     fun openAppHealthAction(action: String) {
+        if (!requireTrustedOrigin()) return
         val clean = action.trim()
         if (clean.isEmpty()) return
         mainHandler.post { onOpenAppHealthAction(clean) }
     }
 
     fun emitBiometricLoginResult(success: Boolean, message: String? = null, token: String? = null) {
-        emit(JSONObject().apply {
-            put("type", "biometricLoginResult")
-            put("success", success)
-            if (!message.isNullOrBlank()) put("message", message)
-            if (!token.isNullOrBlank()) put("token", token)
-        })
+        emit(
+            JSONObject().apply {
+                put("type", "biometricLoginResult")
+                put("success", success)
+                if (!message.isNullOrBlank()) put("message", message)
+                if (!token.isNullOrBlank()) put("token", token)
+            },
+            requireTrustedOrigin = true
+        )
     }
 
     @JavascriptInterface
     fun getBackgroundSyncIntervalHours(): Int {
+        if (!requireTrustedOrigin()) return 0
         val prefs = context.getSharedPreferences(BackgroundSyncWorker.PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getLong(
             BackgroundSyncWorker.KEY_BG_SYNC_INTERVAL_HOURS,
@@ -295,22 +403,26 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun setBackgroundSyncIntervalHours(hours: Int) {
+        if (!requireTrustedOrigin()) return
         BackgroundSyncScheduler.schedule(context, hours.toLong())
     }
 
     @JavascriptInterface
     fun getLastBackgroundSyncAt(): Long {
+        if (!requireTrustedOrigin()) return 0L
         val prefs = context.getSharedPreferences(BackgroundSyncWorker.PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getLong(BackgroundSyncWorker.KEY_LAST_BG_SYNC_AT, 0L)
     }
 
     @JavascriptInterface
     fun triggerBackgroundSyncNow() {
+        if (!requireTrustedOrigin()) return
         BackgroundSyncScheduler.runNow(context)
     }
 
     @JavascriptInterface
     fun consumeBackgroundSyncSnapshot(): String {
+        if (!requireTrustedOrigin()) return ""
         return BackgroundSyncScheduler.consumeCachedSnapshot(context)
     }
 
@@ -356,6 +468,7 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun startScan(serviceUuidsJson: String?) {
+        if (!requireTrustedOrigin()) return
         val scanner = adapter?.bluetoothLeScanner ?: run {
             emitError("BLE scanner unavailable")
             return
@@ -423,6 +536,11 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun stopScan() {
+        if (!requireTrustedOrigin()) return
+        stopScanInternal()
+    }
+
+    private fun stopScanInternal() {
         val cb = scanCallback ?: return
         scanCallback = null
         try {
@@ -433,6 +551,7 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun connect(deviceAddress: String) {
+        if (!requireTrustedOrigin()) return
         val device = try {
             adapter?.getRemoteDevice(deviceAddress)
         } catch (_: IllegalArgumentException) {
@@ -459,6 +578,11 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun disconnect() {
+        if (!requireTrustedOrigin()) return
+        disconnectInternal()
+    }
+
+    private fun disconnectInternal() {
         manualDisconnect = true
         lastAddress = null
         reconnectAttempts = 0
@@ -484,6 +608,7 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun read(serviceUuid: String, charUuid: String): Boolean {
+        if (!requireTrustedOrigin()) return false
         val ch = findCharacteristic(serviceUuid, charUuid) ?: return false
         return try {
             gatt?.readCharacteristic(ch) ?: false
@@ -494,6 +619,7 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun write(serviceUuid: String, charUuid: String, base64Data: String, withResponse: Boolean): Boolean {
+        if (!requireTrustedOrigin()) return false
         val g = gatt ?: return false
         val ch = findCharacteristic(serviceUuid, charUuid) ?: return false
         val bytes = try {
@@ -524,6 +650,11 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun startNotifications(serviceUuid: String, charUuid: String): Boolean {
+        if (!requireTrustedOrigin()) return false
+        return startNotificationsInternal(serviceUuid, charUuid)
+    }
+
+    private fun startNotificationsInternal(serviceUuid: String, charUuid: String): Boolean {
         val g = gatt ?: return false
         val ch = findCharacteristic(serviceUuid, charUuid) ?: return false
         return try {
@@ -546,6 +677,7 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun stopNotifications(serviceUuid: String, charUuid: String): Boolean {
+        if (!requireTrustedOrigin()) return false
         subscribedNotifications.remove(serviceUuid to charUuid)
         val g = gatt ?: return false
         val ch = findCharacteristic(serviceUuid, charUuid) ?: return false
@@ -558,6 +690,7 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun updateLiveCook(json: String) {
+        if (!requireTrustedOrigin()) return
         try {
             val obj = JSONObject(json)
             val isStart = !liveCookStarted
@@ -583,13 +716,14 @@ class NativeBleBridge(
 
     @JavascriptInterface
     fun stopLiveCook() {
+        if (!requireTrustedOrigin()) return
         liveCookStarted = false
         CookTrackingService.stop(context)
     }
 
     fun cleanup() {
-        stopScan()
-        disconnect()
+        stopScanInternal()
+        disconnectInternal()
     }
 
     private fun findCharacteristic(serviceUuid: String, charUuid: String): BluetoothGattCharacteristic? {
@@ -689,7 +823,7 @@ class NativeBleBridge(
                 // Re-subscribe any active notifications after an auto-reconnect (even if backgrounded)
                 for ((svcUuid, charUuid) in subscribedNotifications.toList()) {
                     try {
-                        startNotifications(svcUuid, charUuid)
+                        startNotificationsInternal(svcUuid, charUuid)
                     } catch (_: Exception) {
                     }
                 }
@@ -788,9 +922,13 @@ class NativeBleBridge(
         })
     }
 
-    private fun emit(event: JSONObject) {
+    private fun emit(event: JSONObject, requireTrustedOrigin: Boolean = false) {
         val payload = event.toString()
         mainHandler.post {
+            if (requireTrustedOrigin && !isTrustedUrl(currentUrlProvider())) {
+                Log.w("RustRecipesBridge", "Blocked sensitive event delivery to untrusted origin")
+                return@post
+            }
             webView.evaluateJavascript(
                 "window.__rrNativeBleEvent && window.__rrNativeBleEvent($payload);",
                 null

@@ -74,4 +74,68 @@ class MainActivityTest {
 
         controller.pause().stop().destroy()
     }
+
+    @Test
+    fun authCallback_enforcesOneTimeStateAndRejectsLegacySetCookie() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        val server = "https://recipes.example.com"
+
+        // Legacy set_cookie callback must be rejected
+        org.junit.Assert.assertFalse(
+            activity.handleAuthCallbackIntent(
+                server,
+                Intent(Intent.ACTION_VIEW, Uri.parse("rustrecipes://auth/callback?set_cookie=admin_session%3Dbad"))
+            )
+        )
+
+        // Unsolicited code callback without pending state must be rejected
+        org.junit.Assert.assertFalse(
+            activity.handleAuthCallbackIntent(
+                server,
+                Intent(Intent.ACTION_VIEW, Uri.parse("rustrecipes://auth/callback?code=abc123&state=forged"))
+            )
+        )
+
+        // Mismatched state must be rejected and consume pending state
+        activity.issuePendingAuthState()
+        org.junit.Assert.assertFalse(
+            activity.handleAuthCallbackIntent(
+                server,
+                Intent(Intent.ACTION_VIEW, Uri.parse("rustrecipes://auth/callback?code=abc123&state=wrong"))
+            )
+        )
+        org.junit.Assert.assertNull(activity.pendingAuthState)
+
+        // Expired state must be rejected
+        val expiredState = activity.issuePendingAuthState()
+        activity.pendingAuthStateCreatedAtMs = System.currentTimeMillis() - (11L * 60L * 1000L)
+        org.junit.Assert.assertFalse(
+            activity.handleAuthCallbackIntent(
+                server,
+                Intent(Intent.ACTION_VIEW, Uri.parse("rustrecipes://auth/callback?code=abc123&state=$expiredState"))
+            )
+        )
+
+        // Valid matching state succeeds once and cannot be replayed
+        val validState = activity.issuePendingAuthState()
+        val validIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("rustrecipes://auth/callback?code=abc123&state=$validState")
+        )
+        org.junit.Assert.assertTrue(activity.handleAuthCallbackIntent(server, validIntent))
+        org.junit.Assert.assertNull(activity.pendingAuthState)
+        org.junit.Assert.assertFalse(activity.handleAuthCallbackIntent(server, validIntent))
+
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun readBoundedBytes_enforcesMaxSize() {
+        val small = java.io.ByteArrayInputStream(ByteArray(16) { 1 })
+        org.junit.Assert.assertEquals(16, MainActivity.readBoundedBytes(small, 16)?.size)
+
+        val tooLarge = java.io.ByteArrayInputStream(ByteArray(17) { 1 })
+        org.junit.Assert.assertNull(MainActivity.readBoundedBytes(tooLarge, 16))
+    }
 }

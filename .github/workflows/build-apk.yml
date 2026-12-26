@@ -178,6 +178,15 @@ jobs:
           ANDROID_APP_LINK_PATH_PREFIX: ${{ secrets.ANDROID_APP_LINK_PATH_PREFIX }}
         run: gradle assembleRelease --no-daemon
 
+      - name: Generate Release APK SHA-256 Checksums
+        if: steps.version.outputs.release_tag != '' || steps.keystore.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          cd app/build/outputs/apk/release
+          for apk in *.apk; do
+            sha256sum "$apk" > "${apk}.sha256"
+          done
+
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v7
         with:
@@ -189,7 +198,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: rustrecipes-android-release
-          path: app/build/outputs/apk/release/*.apk
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/*.sha256
 
       - name: Publish GitHub Release
         if: steps.version.outputs.release_tag != ''
@@ -204,6 +215,7 @@ jobs:
           fi
           gh release create "$RELEASE_TAG" \
             app/build/outputs/apk/release/*.apk \
+            app/build/outputs/apk/release/*.sha256 \
             --target "${GITHUB_SHA}" \
             --generate-notes \
             --title "RustRecipes Android ${RELEASE_TAG}"

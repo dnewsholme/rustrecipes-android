@@ -239,7 +239,7 @@ class CookVoiceController(
                     break
                 }
             }
-            if (!handled && matches.isNotEmpty()) {
+            if (!handled && matches.isNotEmpty() && BuildConfig.DEBUG) {
                 Log.d("RustRecipesVoice", "Unmatched speech: ${matches.first()}")
             }
             if (listeningDesired && !isSpeaking) {

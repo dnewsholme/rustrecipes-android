@@ -157,4 +157,72 @@ class ServerUrlValidatorTest {
         org.junit.Assert.assertFalse(ServerUrlValidator.shouldAutoFallbackToCache(alreadyRetriedWithCache = true, isForMainFrame = true))
         org.junit.Assert.assertFalse(ServerUrlValidator.shouldAutoFallbackToCache(alreadyRetriedWithCache = false, isForMainFrame = false))
     }
+
+    @Test
+    fun normalizeHttpsUrl_rejectsUserInfoQueryFragmentBackslashAndControlChars() {
+        assertNull(ServerUrlValidator.normalizeHttpsUrl("https://user:pass@recipes.example.com"))
+        assertNull(ServerUrlValidator.normalizeHttpsUrl("https://recipes.example.com?foo=bar"))
+        assertNull(ServerUrlValidator.normalizeHttpsUrl("https://recipes.example.com#frag"))
+        assertNull(ServerUrlValidator.normalizeHttpsUrl("https://recipes.example.com\\path"))
+        assertNull(ServerUrlValidator.normalizeHttpsUrl("https://recipes.example.com\n"))
+        assertEquals(
+            "https://recipes.example.com",
+            ServerUrlValidator.normalizeHttpsUrl("HTTPS://RECIPES.EXAMPLE.COM:443/")
+        )
+        assertEquals(
+            "https://recipes.example.com:8443/recipes",
+            ServerUrlValidator.normalizeHttpsUrl("https://recipes.example.com:8443/recipes/")
+        )
+    }
+
+    @Test
+    fun isSameOriginAndBasePath_enforcesOriginPortAndPathBoundary() {
+        val base = "https://recipes.example.com/recipes"
+        org.junit.Assert.assertTrue(ServerUrlValidator.isSameOriginAndBasePath(base, "https://recipes.example.com/recipes"))
+        org.junit.Assert.assertTrue(ServerUrlValidator.isSameOriginAndBasePath(base, "https://RECIPES.EXAMPLE.COM:443/recipes/pasta"))
+        org.junit.Assert.assertFalse(ServerUrlValidator.isSameOriginAndBasePath(base, "https://recipes.example.com/recipes-other"))
+        org.junit.Assert.assertFalse(ServerUrlValidator.isSameOriginAndBasePath(base, "https://recipes.example.com/other"))
+        org.junit.Assert.assertFalse(ServerUrlValidator.isSameOriginAndBasePath(base, "http://recipes.example.com/recipes"))
+        org.junit.Assert.assertFalse(ServerUrlValidator.isSameOriginAndBasePath(base, "https://recipes.example.com:8443/recipes"))
+        org.junit.Assert.assertFalse(ServerUrlValidator.isSameOriginAndBasePath(base, "https://evil@recipes.example.com/recipes"))
+        org.junit.Assert.assertFalse(ServerUrlValidator.isSameOriginAndBasePath(base, "https://recipes.example.com/recipes/../other"))
+        org.junit.Assert.assertFalse(ServerUrlValidator.isSameOriginAndBasePath(base, null))
+    }
+
+    @Test
+    fun buildRouteUrl_andDeepLinks_rejectTraversalAndBadSlugs() {
+        val base = "https://recipes.example.com/recipes"
+        assertNull(ServerUrlValidator.buildRouteUrl(base, "/../admin"))
+        assertNull(ServerUrlValidator.buildRouteUrl(base, "/%2e%2e/admin"))
+        assertNull(ServerUrlValidator.buildRouteUrl(base, "//evil.example.com"))
+        assertNull(ServerUrlValidator.buildRouteUrl(base, "\\evil"))
+        assertNull(ServerUrlValidator.resolveDeepLink(base, "rustrecipes://recipe/bad/slug"))
+        assertNull(ServerUrlValidator.resolveDeepLink(base, "rustrecipes://recipe/.."))
+        assertNull(ServerUrlValidator.resolveDeepLink(base, "rustrecipes://recipe/bad%20slug"))
+        assertNull(ServerUrlValidator.resolveDeepLink(base, "https://recipes.example.com/other/1"))
+        assertEquals(
+            ServerUrlValidator.DeepLinkResult.Route("https://recipes.example.com/recipes/recipe/pasta_1-a"),
+            ServerUrlValidator.resolveDeepLink(base, "rustrecipes://recipe/pasta_1-a")
+        )
+    }
+
+    @Test
+    fun helpers_externalScheme_nfcUri_andSensitiveRoute() {
+        org.junit.Assert.assertTrue(ServerUrlValidator.isAllowedExternalScheme("mailto"))
+        org.junit.Assert.assertTrue(ServerUrlValidator.isAllowedExternalScheme("TEL"))
+        org.junit.Assert.assertFalse(ServerUrlValidator.isAllowedExternalScheme("intent"))
+        org.junit.Assert.assertFalse(ServerUrlValidator.isAllowedExternalScheme("javascript"))
+
+        val base = "https://recipes.example.com/recipes"
+        org.junit.Assert.assertTrue(ServerUrlValidator.isValidNfcWriteUri(base, "rustrecipes://recipe/pasta"))
+        org.junit.Assert.assertTrue(ServerUrlValidator.isValidNfcWriteUri(base, "https://recipes.example.com/recipes/recipe/pasta"))
+        org.junit.Assert.assertFalse(ServerUrlValidator.isValidNfcWriteUri(base, "rustrecipes://auth/callback?code=1"))
+        org.junit.Assert.assertFalse(ServerUrlValidator.isValidNfcWriteUri(base, "https://evil.example.com/recipes"))
+        org.junit.Assert.assertFalse(ServerUrlValidator.isValidNfcWriteUri(base, "javascript:alert(1)"))
+
+        org.junit.Assert.assertTrue(ServerUrlValidator.isSensitiveRoute("https://recipes.example.com/login"))
+        org.junit.Assert.assertTrue(ServerUrlValidator.isSensitiveRoute("https://recipes.example.com/recipes/settings"))
+        org.junit.Assert.assertTrue(ServerUrlValidator.isSensitiveRoute("https://recipes.example.com/security/tokens"))
+        org.junit.Assert.assertFalse(ServerUrlValidator.isSensitiveRoute("https://recipes.example.com/recipes/recipe/pasta"))
+    }
 }

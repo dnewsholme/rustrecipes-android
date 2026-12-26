@@ -156,6 +156,15 @@ jobs:
           UPDATE_RELEASE_API_URL: ${{ vars.UPDATE_RELEASE_API_URL || 'https://api.github.com/repos/dnewsholme/rustrecipes-android/releases/latest' }}
         run: gradle assembleRelease --no-daemon
 
+      - name: Generate Release APK SHA-256 Checksums
+        if: steps.version.outputs.release_tag != '' || steps.keystore.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          cd app/build/outputs/apk/release
+          for apk in *.apk; do
+            sha256sum "$apk" > "${apk}.sha256"
+          done
+
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v3
         with:
@@ -167,7 +176,9 @@ jobs:
         uses: actions/upload-artifact@v3
         with:
           name: rustrecipes-android-release
-          path: app/build/outputs/apk/release/*.apk
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/*.sha256
 
       - name: Publish Forgejo Release
         if: steps.version.outputs.release_tag != ''
@@ -192,10 +203,10 @@ jobs:
             -d "{\"tag_name\":\"${RELEASE_TAG}\",\"target_commitish\":\"${GITHUB_SHA}\",\"name\":\"RustRecipes Android ${RELEASE_TAG}\",\"body\":\"Automated release for ${RELEASE_TAG}.\"}" \
             "${API_BASE}/releases")
           REL_ID=$(printf '%s' "$REL_RESP" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
-          for apk in app/build/outputs/apk/release/*.apk; do
+          for asset in app/build/outputs/apk/release/*.apk app/build/outputs/apk/release/*.sha256; do
             curl -fsSL -X POST \
               -H "Authorization: token ${FORGEJO_TOKEN}" \
-              -F "attachment=@${apk}" \
+              -F "attachment=@${asset}" \
               "${API_BASE}/releases/${REL_ID}/assets" >/dev/null
           done
 

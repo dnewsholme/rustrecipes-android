@@ -15,6 +15,7 @@ import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.TimeUnit
@@ -30,8 +31,9 @@ class BackgroundSyncWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val serverUrl = prefs.getString(KEY_SERVER_URL, null)?.trim()?.trimEnd('/')
-        if (serverUrl.isNullOrBlank()) return@withContext Result.success()
+        val rawServerUrl = prefs.getString(KEY_SERVER_URL, null) ?: return@withContext Result.success()
+        val serverUrl = ServerUrlValidator.normalizeHttpsUrl(rawServerUrl)
+            ?: return@withContext Result.success()
 
         val cookie = try {
             CookieManager.getInstance().getCookie(serverUrl)
@@ -66,6 +68,7 @@ class BackgroundSyncWorker(
         return try {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                instanceFollowRedirects = false
                 connectTimeout = 10_000
                 readTimeout = 15_000
                 setRequestProperty("Accept", "application/json")
@@ -74,11 +77,22 @@ class BackgroundSyncWorker(
                 }
             }
             try {
-                if (conn.responseCode in 200..299) {
-                    conn.inputStream.bufferedReader().use { it.readText() }
-                } else {
-                    null
+                if (conn.responseCode !in 200..299) return null
+                val contentType = conn.contentType?.lowercase().orEmpty()
+                if (!contentType.contains("json")) return null
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                var total = 0L
+                conn.inputStream.use { input ->
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        total += read
+                        if (total > MAX_RESPONSE_BYTES) return null
+                        out.write(buf, 0, read)
+                    }
                 }
+                out.toString(Charsets.UTF_8.name())
             } finally {
                 conn.disconnect()
             }
@@ -88,6 +102,7 @@ class BackgroundSyncWorker(
     }
 
     companion object {
+        private const val MAX_RESPONSE_BYTES = 10L * 1024L * 1024L
         const val PREFS_NAME = "rustrecipes_prefs"
         const val KEY_SERVER_URL = "server_url"
         const val KEY_BG_SYNC_INTERVAL_HOURS = "bg_sync_interval_hours"

@@ -69,19 +69,38 @@ class BiometricTokenVaultTest {
     }
 
     @Test
-    fun migrateLegacyPlaintextIfNeeded_encryptsAndDeletesPlaintext() {
+    fun migrateLegacyPlaintextIfNeeded_encryptsAndDeletesPlaintextAndSavedCookie() {
         prefs.edit {
             putBoolean(BiometricTokenVault.KEY_BIOMETRIC_LOCK, true)
             putString(BiometricTokenVault.KEY_LEGACY_PLAINTEXT_TOKEN, "legacy_token_xyz")
+            putString(BiometricTokenVault.KEY_BIOMETRIC_SAVED_COOKIE, "admin_session=old")
             putString(BiometricTokenVault.KEY_BIOMETRIC_TOKEN_ID, "legacy-id")
         }
 
         assertTrue(vault.migrateLegacyPlaintextIfNeeded(prefs))
         assertTrue(vault.hasEncryptedToken(prefs))
         assertNull(prefs.getString(BiometricTokenVault.KEY_LEGACY_PLAINTEXT_TOKEN, null))
+        assertNull(prefs.getString(BiometricTokenVault.KEY_BIOMETRIC_SAVED_COOKIE, null))
 
         val cipher = (vault.createDecryptCipher(prefs) as BiometricTokenVault.DecryptCipherResult.Ready).cipher
         assertEquals("legacy_token_xyz", vault.decryptToken(prefs, cipher))
+    }
+
+    @Test
+    fun migrateLegacyPlaintextIfNeeded_removesLegacySecretsEvenOnFailure() {
+        val failingVault = BiometricTokenVault(object : BiometricTokenVault.KeyPairProvider {
+            override fun getOrCreatePublicKey(): PublicKey = throw IllegalStateException("keystore broken")
+            override fun getPrivateKey(): PrivateKey? = null
+            override fun deleteKey() {}
+        })
+        prefs.edit {
+            putString(BiometricTokenVault.KEY_LEGACY_PLAINTEXT_TOKEN, "legacy_token_fail")
+            putString(BiometricTokenVault.KEY_BIOMETRIC_SAVED_COOKIE, "admin_session=old")
+        }
+
+        assertFalse(failingVault.migrateLegacyPlaintextIfNeeded(prefs))
+        assertNull(prefs.getString(BiometricTokenVault.KEY_LEGACY_PLAINTEXT_TOKEN, null))
+        assertNull(prefs.getString(BiometricTokenVault.KEY_BIOMETRIC_SAVED_COOKIE, null))
     }
 
     @Test

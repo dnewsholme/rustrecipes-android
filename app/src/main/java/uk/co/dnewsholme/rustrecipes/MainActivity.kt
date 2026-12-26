@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -67,7 +68,11 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
+import java.security.SecureRandom
 
 class MainActivity : AppCompatActivity() {
 
@@ -109,6 +114,9 @@ class MainActivity : AppCompatActivity() {
     private var networkCallbackRegistered = false
     private var pendingNfcWriteUri: String? = null
     private var nfcWriteDialog: AlertDialog? = null
+    internal var pendingAuthState: String? = null
+    internal var pendingAuthStateCreatedAtMs: Long = 0L
+    private var manualScreenSecureOverride: Boolean? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -131,9 +139,11 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         val callback = filePathCallback ?: return@registerForActivityResult
         filePathCallback = null
+        val capturedUri = pendingCameraUri
+        pendingCameraUri = null
         if (result.resultCode != RESULT_OK) {
             callback.onReceiveValue(null)
-            pendingCameraUri = null
+            cleanupStaleCameraCaptures()
             return@registerForActivityResult
         }
         val data = result.data
@@ -142,11 +152,14 @@ class MainActivity : AppCompatActivity() {
                 Array(data.clipData!!.itemCount) { idx -> data.clipData!!.getItemAt(idx).uri }
             }
             data?.data != null -> arrayOf(data.data!!)
-            pendingCameraUri != null -> arrayOf(pendingCameraUri!!)
+            capturedUri != null -> arrayOf(capturedUri)
             else -> null
         }
-        pendingCameraUri = null
         callback.onReceiveValue(uris)
+        if (capturedUri != null) {
+            // Allow the WebView brief time to read the captured image before cleanup
+            mainFrameTimeoutHandler.postDelayed({ cleanupStaleCameraCaptures() }, CAMERA_CLEANUP_DELAY_MS)
+        }
     }
 
     private val cookActionReceiver = object : BroadcastReceiver() {
@@ -254,10 +267,13 @@ class MainActivity : AppCompatActivity() {
             }
             prefs.edit { putInt(KEY_LAST_VERSION_CODE, BuildConfig.VERSION_CODE) }
         }
+        cleanupStaleCameraCaptures()
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             userAgentString = "$userAgentString RustRecipesAndroid/${BuildConfig.VERSION_NAME}"
         }
@@ -270,7 +286,7 @@ class MainActivity : AppCompatActivity() {
         DynamicShortcutManager.ensureDefaultsIfEmpty(this)
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
-            setAcceptThirdPartyCookies(webView, true)
+            setAcceptThirdPartyCookies(webView, false)
         }
 
         cookVoiceController = CookVoiceController(
@@ -329,7 +345,12 @@ class MainActivity : AppCompatActivity() {
             onUpdateDynamicShortcuts = { json -> DynamicShortcutManager.updateFromJson(this, json) },
             onPullToRefreshEnabledChanged = ::updatePullToRefreshEnabled,
             onGetAppHealthJson = { AppHealthInspector.inspect(this).toJsonString() },
-            onOpenAppHealthAction = ::openAppHealthAction
+            onOpenAppHealthAction = ::openAppHealthAction,
+            onSetScreenSecureChanged = { enabled ->
+                manualScreenSecureOverride = enabled
+                applyScreenSecure(enabled)
+            },
+            currentServerUrlProvider = { prefs.getString(KEY_SERVER_URL, null) }
         )
         ContextCompat.registerReceiver(
             this,
@@ -397,6 +418,7 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
+                updateScreenSecureForUrl(url)
                 if (::webViewBackCallback.isInitialized) {
                     webViewBackCallback.isEnabled = webView.canGoBack()
                 }
@@ -406,6 +428,7 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 swipeRefresh.isRefreshing = false
                 mainFrameTimeoutHandler.removeCallbacks(mainFrameTimeoutRunnable)
+                updateScreenSecureForUrl(url)
                 if (url != null && !url.startsWith("data:")) {
                     pageLoadedOnce = true
                     if (errorOverlay.isVisible) {
@@ -442,20 +465,29 @@ class MainActivity : AppCompatActivity() {
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url ?: return false
-                val scheme = url.scheme ?: return false
+                val scheme = url.scheme?.lowercase() ?: return false
                 if (scheme == "http" || scheme == "https") {
                     val path = url.path ?: ""
                     if (path.endsWith("/login/oidc") || path.endsWith("/login/google")) {
-                        val mobileUri = url.buildUpon().appendQueryParameter("mobile", "1").build()
+                        val state = issuePendingAuthState()
+                        val mobileUri = url.buildUpon()
+                            .appendQueryParameter("mobile", "1")
+                            .appendQueryParameter("mobile_state", state)
+                            .build()
                         CustomTabsIntent.Builder().build().launchUrl(this@MainActivity, mobileUri)
                         return true
                     }
                     val savedUrl = prefs.getString(KEY_SERVER_URL, null)
-                    if (!savedUrl.isNullOrBlank() && !ServerUrlValidator.isSameHost(savedUrl, url.toString())) {
+                    if (!savedUrl.isNullOrBlank() &&
+                        !ServerUrlValidator.isSameOriginAndBasePath(savedUrl, url.toString())
+                    ) {
                         CustomTabsIntent.Builder().build().launchUrl(this@MainActivity, url)
                         return true
                     }
                     return false
+                }
+                if (!ServerUrlValidator.isAllowedExternalScheme(scheme) || !request.hasGesture()) {
+                    return true
                 }
                 return try {
                     startActivity(Intent(Intent.ACTION_VIEW, url))
@@ -751,6 +783,8 @@ class MainActivity : AppCompatActivity() {
         }
         nfcWriteDialog?.dismiss()
         nfcWriteDialog = null
+        printWebViewRef?.destroy()
+        printWebViewRef = null
         bleBridge.cleanup()
         webView.destroy()
         super.onDestroy()
@@ -796,20 +830,27 @@ class MainActivity : AppCompatActivity() {
                 true
             }
             is ServerUrlValidator.DeepLinkResult.StartTimer -> {
-                val timerId = "deeplink_${System.currentTimeMillis()}"
-                TimerAlarmScheduler.schedule(this, timerId, resolved.label, resolved.seconds)
-                val needsLoad = webView.url.isNullOrBlank()
-                if (needsLoad) {
-                    webView.loadUrl(serverUrl)
-                }
-                val delayMs = if (needsLoad) 1500L else 0L
-                val safeLabel = org.json.JSONObject.quote(resolved.label)
-                webView.postDelayed({
-                    webView.evaluateJavascript(
-                        "window.dispatchEvent(new CustomEvent('rr-deep-link-timer',{detail:{seconds:${resolved.seconds},label:$safeLabel}}));",
-                        null
-                    )
-                }, delayMs)
+                AlertDialog.Builder(this)
+                    .setTitle("Start Timer?")
+                    .setMessage("Start a timer for \"${resolved.label}\" (${resolved.seconds} seconds)?")
+                    .setPositiveButton("Start") { _, _ ->
+                        val timerId = "deeplink_${System.currentTimeMillis()}"
+                        TimerAlarmScheduler.schedule(this, timerId, resolved.label, resolved.seconds)
+                        val needsLoad = webView.url.isNullOrBlank()
+                        if (needsLoad) {
+                            webView.loadUrl(serverUrl)
+                        }
+                        val delayMs = if (needsLoad) 1500L else 0L
+                        val safeLabel = org.json.JSONObject.quote(resolved.label)
+                        webView.postDelayed({
+                            webView.evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('rr-deep-link-timer',{detail:{seconds:${resolved.seconds},label:$safeLabel}}));",
+                                null
+                            )
+                        }, delayMs)
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
                 true
             }
         }
@@ -839,47 +880,59 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleAuthCallbackIntent(serverUrl: String, intent: Intent?): Boolean {
+    internal fun issuePendingAuthState(): String {
+        val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val state = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        pendingAuthState = state
+        pendingAuthStateCreatedAtMs = System.currentTimeMillis()
+        return state
+    }
+
+    internal fun handleAuthCallbackIntent(serverUrl: String, intent: Intent?): Boolean {
         val data = intent?.data ?: return false
         if (data.scheme != "rustrecipes" || data.host != "auth") return false
         val code = data.getQueryParameter("code")
-        if (!code.isNullOrBlank()) {
-            Log.i("RustRecipesAuth", "callback received one-time code, purging stale cookies & exchanging via HTTP")
-            val exchangeUrl = ServerUrlValidator.buildRouteUrl(serverUrl, "/login/mobile-exchange?code=${Uri.encode(code)}")
-                ?: return false
-            purgeStaleRootSessionCookie(serverUrl) {
-                runOnUiThread { webView.loadUrl(exchangeUrl) }
-            }
-            return true
+        if (code.isNullOrBlank()) {
+            Log.w("RustRecipesAuth", "Rejected auth callback missing authorization code")
+            return false
         }
-        val setCookie = data.getQueryParameter("set_cookie") ?: return false
-        Log.i("RustRecipesAuth", "callback received legacy set_cookie len=${setCookie.length}")
-        if (setCookie.isNotBlank()) {
-            val cm = CookieManager.getInstance()
-            val origin = try {
-                val u = serverUrl.toUri()
-                if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}" else serverUrl
-            } catch (_: Exception) {
-                serverUrl
-            }
-            cm.setCookie(serverUrl, setCookie) { ok ->
-                if (!ok && origin != serverUrl) {
-                    cm.setCookie(origin, setCookie) {
-                        cm.flush()
-                        runOnUiThread { webView.loadUrl(serverUrl) }
-                    }
-                } else {
-                    cm.flush()
-                    runOnUiThread { webView.loadUrl(serverUrl) }
-                }
-            }
-            return true
+        val expectedState = pendingAuthState
+        val createdAt = pendingAuthStateCreatedAtMs
+        pendingAuthState = null
+        pendingAuthStateCreatedAtMs = 0L
+
+        if (expectedState.isNullOrBlank() ||
+            System.currentTimeMillis() - createdAt > AUTH_STATE_TTL_MS
+        ) {
+            Log.w("RustRecipesAuth", "Rejected unsolicited or expired auth callback")
+            return false
         }
-        return false
+        val providedState = data.getQueryParameter("state")
+        if (providedState.isNullOrBlank() ||
+            !MessageDigest.isEqual(
+                providedState.toByteArray(Charsets.UTF_8),
+                expectedState.toByteArray(Charsets.UTF_8)
+            )
+        ) {
+            Log.w("RustRecipesAuth", "Rejected auth callback with invalid state")
+            return false
+        }
+        Log.i("RustRecipesAuth", "callback received verified one-time code, purging stale cookies & exchanging via HTTP")
+        val exchangeUrl = ServerUrlValidator.buildRouteUrl(serverUrl, "/login/mobile-exchange?code=${Uri.encode(code)}")
+            ?: return false
+        purgeStaleRootSessionCookie(serverUrl) {
+            runOnUiThread { webView.loadUrl(exchangeUrl) }
+        }
+        return true
     }
 
     private fun deliverPendingSharedFile() {
         val payload = pendingSharedFilePayload ?: return
+        val serverUrl = prefs.getString(KEY_SERVER_URL, null)
+        if (serverUrl.isNullOrBlank() || !ServerUrlValidator.isSameOriginAndBasePath(serverUrl, webView.url)) {
+            Log.w("RustRecipesShare", "Blocked shared file delivery to untrusted origin")
+            return
+        }
         pendingSharedFilePayload = null
         webView.evaluateJavascript(
             "window.__rrPendingSharedFile = $payload; window.__rrNativeBleEvent && window.__rrNativeBleEvent($payload);",
@@ -918,8 +971,13 @@ class MainActivity : AppCompatActivity() {
             intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
         if (streamUri != null && (kind == ServerUrlValidator.ShareKind.CSV || kind == ServerUrlValidator.ShareKind.IMAGE)) {
+            if (!isAllowedSharedStreamUri(streamUri)) {
+                Log.w("RustRecipesShare", "Rejected disallowed share stream URI scheme/authority")
+                return false
+            }
+            val maxBytes = if (kind == ServerUrlValidator.ShareKind.CSV) MAX_SHARE_CSV_BYTES else MAX_SHARE_IMAGE_BYTES
             val rawBytes = try {
-                contentResolver.openInputStream(streamUri)?.use { it.readBytes() }
+                contentResolver.openInputStream(streamUri)?.use { readBoundedBytes(it, maxBytes) }
             } catch (_: Exception) {
                 null
             }
@@ -998,14 +1056,18 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val cleanUri = uri.trim()
-        if (cleanUri.isEmpty()) return
+        val serverUrl = prefs.getString(KEY_SERVER_URL, null)
+        if (!ServerUrlValidator.isValidNfcWriteUri(serverUrl, cleanUri)) {
+            Toast.makeText(this, "Invalid or disallowed NFC URI", Toast.LENGTH_SHORT).show()
+            return
+        }
         pendingNfcWriteUri = cleanUri
         enableNfcForegroundDispatch(adapter)
         nfcWriteDialog?.dismiss()
         val displayLabel = label.trim().ifBlank { "recipe" }
         nfcWriteDialog = AlertDialog.Builder(this)
             .setTitle("Write NFC Tag")
-            .setMessage("Hold your phone against a writable NFC tag to link \"$displayLabel\".")
+            .setMessage("Hold your phone against a writable NFC tag to link \"$displayLabel\".\n\nURI: $cleanUri")
             .setNegativeButton("Cancel") { _, _ ->
                 cancelNfcWrite()
             }
@@ -1202,7 +1264,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun printHtmlDocument(html: String, jobName: String) {
         try {
-            val tempWebView = WebView(this)
+            printWebViewRef?.destroy()
+            val tempWebView = WebView(this).apply {
+                settings.javaScriptEnabled = false
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.blockNetworkLoads = true
+            }
             printWebViewRef = tempWebView
             tempWebView.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -1215,6 +1283,46 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             Toast.makeText(this, "Unable to open print dialog", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun isAllowedSharedStreamUri(uri: Uri): Boolean {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
+        val authority = uri.authority?.lowercase().orEmpty()
+        val pkg = packageName.lowercase()
+        if (authority.isEmpty() || authority == "$pkg.fileprovider" || authority.startsWith(pkg)) {
+            return false
+        }
+        return true
+    }
+
+    private fun cleanupStaleCameraCaptures() {
+        try {
+            val cameraDir = File(cacheDir, "camera")
+            if (!cameraDir.exists()) return
+            cameraDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name.startsWith("capture_") && file.name.endsWith(".jpg")) {
+                    file.delete()
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun applyScreenSecure(enabled: Boolean) {
+        if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    private fun updateScreenSecureForUrl(url: String?) {
+        val manual = manualScreenSecureOverride
+        if (manual != null) {
+            applyScreenSecure(manual)
+            return
+        }
+        applyScreenSecure(ServerUrlValidator.isSensitiveRoute(url))
     }
 
     private fun canUseBiometric(): Boolean {
@@ -1314,10 +1422,28 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val MAIN_FRAME_TIMEOUT_MS = 4_000L
+        private const val AUTH_STATE_TTL_MS = 10L * 60L * 1000L
+        private const val CAMERA_CLEANUP_DELAY_MS = 30_000L
+        internal const val MAX_SHARE_CSV_BYTES = 5 * 1024 * 1024
+        internal const val MAX_SHARE_IMAGE_BYTES = 15 * 1024 * 1024
         internal const val PREFS_NAME = "rustrecipes_prefs"
         internal const val KEY_SERVER_URL = "server_url"
         internal const val KEY_BIOMETRIC_LOCK = "biometric_lock_enabled"
         private const val KEY_BIOMETRIC_TOKEN = "biometric_api_token"
         private const val KEY_LAST_VERSION_CODE = "last_version_code"
+
+        internal fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) return null
+                out.write(buf, 0, read)
+            }
+            return out.toByteArray()
+        }
     }
 }

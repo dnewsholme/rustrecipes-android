@@ -59,33 +59,43 @@ class BiometricTokenVault(
             val aesKeyBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
             val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
 
-            val aesCipher = Cipher.getInstance(AES_TRANSFORMATION)
-            aesCipher.init(
-                Cipher.ENCRYPT_MODE,
-                SecretKeySpec(aesKeyBytes, "AES"),
-                GCMParameterSpec(128, iv)
-            )
-            val ciphertext = aesCipher.doFinal(clean.toByteArray(Charsets.UTF_8))
+            val wrappedKey = try {
+                val aesCipher = Cipher.getInstance(AES_TRANSFORMATION)
+                aesCipher.init(
+                    Cipher.ENCRYPT_MODE,
+                    SecretKeySpec(aesKeyBytes, "AES"),
+                    GCMParameterSpec(128, iv)
+                )
+                val ciphertext = aesCipher.doFinal(clean.toByteArray(Charsets.UTF_8))
 
-            val rsaCipher = Cipher.getInstance(RSA_TRANSFORMATION)
-            rsaCipher.init(Cipher.ENCRYPT_MODE, publicKey, OAEP_SPEC)
-            val wrappedKey = rsaCipher.doFinal(aesKeyBytes)
+                val rsaCipher = Cipher.getInstance(RSA_TRANSFORMATION)
+                rsaCipher.init(Cipher.ENCRYPT_MODE, publicKey, OAEP_SPEC)
+                val wrapped = rsaCipher.doFinal(aesKeyBytes)
 
-            prefs.edit {
-                putBoolean(KEY_BIOMETRIC_LOCK, true)
-                putString(KEY_BIOMETRIC_TOKEN_ID, tokenId.trim())
-                putString(KEY_WRAPPED_AES_KEY, Base64.encodeToString(wrappedKey, Base64.NO_WRAP))
-                putString(KEY_GCM_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
-                putString(KEY_CIPHERTEXT, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
-                remove(KEY_LEGACY_PLAINTEXT_TOKEN)
+                prefs.edit {
+                    putBoolean(KEY_BIOMETRIC_LOCK, true)
+                    putString(KEY_BIOMETRIC_TOKEN_ID, tokenId.trim())
+                    putString(KEY_WRAPPED_AES_KEY, Base64.encodeToString(wrapped, Base64.NO_WRAP))
+                    putString(KEY_GCM_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                    putString(KEY_CIPHERTEXT, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+                    remove(KEY_LEGACY_PLAINTEXT_TOKEN)
+                    remove(KEY_BIOMETRIC_SAVED_COOKIE)
+                }
+                wrapped
+            } finally {
+                aesKeyBytes.fill(0)
             }
-            true
+            wrappedKey.isNotEmpty()
         } catch (_: Exception) {
             false
         }
     }
 
     fun migrateLegacyPlaintextIfNeeded(prefs: SharedPreferences): Boolean {
+        val hadSavedCookie = prefs.contains(KEY_BIOMETRIC_SAVED_COOKIE)
+        if (hadSavedCookie) {
+            prefs.edit { remove(KEY_BIOMETRIC_SAVED_COOKIE) }
+        }
         val legacy = prefs.getString(KEY_LEGACY_PLAINTEXT_TOKEN, null)
         if (legacy.isNullOrBlank()) return false
         if (hasEncryptedToken(prefs)) {
@@ -93,7 +103,11 @@ class BiometricTokenVault(
             return true
         }
         val tokenId = prefs.getString(KEY_BIOMETRIC_TOKEN_ID, "").orEmpty()
-        return storeToken(prefs, legacy, tokenId)
+        val migrated = storeToken(prefs, legacy, tokenId)
+        if (!migrated) {
+            prefs.edit { remove(KEY_LEGACY_PLAINTEXT_TOKEN) }
+        }
+        return migrated
     }
 
     fun createDecryptCipher(prefs: SharedPreferences): DecryptCipherResult {
