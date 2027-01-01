@@ -34,8 +34,8 @@ Because the app loads your live RustRecipes server, UI improvements and recipe f
 
 ## What It Adds Over the Browser
 
-- **Reliable Native Bluetooth (Combustion Probe):** Uses Android's native `BluetoothLeScanner` and `BluetoothGatt` stack instead of Chromium Web Bluetooth (fixing Android 17 Web Bluetooth GATT hangs).
-- **Live Cook Tracking & Lock-Screen Controls:** Ongoing foreground service with Android 16/17 Live Update status bar chips, multi-segment `Cook → Rest` progress, **Mark Pulled** / **Stop** actions, Wear OS actions, and a **2×1 home screen widget**.
+- **Reliable Native Bluetooth (Combustion Probe):** Uses Android's native `BluetoothLeScanner` and `BluetoothGatt` stack instead of Chromium Web Bluetooth (fixing Android 17 Web Bluetooth GATT hangs), with **best-signal MeatNet Booster/Display roaming** on connect/reconnect and automatic recipe Pull Temp & SafeCook push.
+- **Live Cook Tracking & Lock-Screen Controls:** Ongoing foreground service with Android 16/17 Live Update status bar chips, multi-segment `Cook → Rest` progress, **Mark Pulled** (immediately silences alarm and switches to `Resting`) / **Stop** actions, **Combustion Display alarm-silence sync** (`SILENCE_ALARMS`), Wear OS actions, and a **2×1 home screen widget**.
 - **Screen-Off Cooking Timers:** `AlarmManager`-backed exact countdowns (`SCHEDULE_EXACT_ALARM` + reboot persistence via `BOOT_COMPLETED`) with themed amber notifications, big at-a-glance timer text, **`+1m`**, **Mute**, and **Cancel** buttons, and looping alarms with **Snooze 2m**.
 - **Hands-Free Cook Mode:** Keeps your screen awake, supports **Volume Up / Down** buttons to flip steps, native **SpeechRecognizer** voice commands (`"next"`, `"previous"`, `"repeat"`, `"timer 5 minutes"`), **Text-to-Speech** read-aloud, and haptic feedback.
 - **Offline Recipes, Smart Pull-to-Refresh & App Health:** Browse cached recipes, meal plans, and shopping lists offline with a branded recovery screen, smart pull-to-refresh (automatically paused in Cook Mode, forms, and modals), WorkManager background sync, and a one-tap **App Health & Permissions** check in **Settings → Android App**.
@@ -84,6 +84,9 @@ interface RustRecipesNativeBle {
   ensurePermissions(): void;
   startScan(serviceUuidsJson?: string): void;
   stopScan(): void;
+  isGattConnected(): boolean;
+  setTargetProbeSerial(serial: string | null): void;
+  reconnect(): boolean;
   connect(deviceAddress: string): void;
   disconnect(): void;
   read(serviceUuid: string, charUuid: string): boolean;
@@ -93,6 +96,7 @@ interface RustRecipesNativeBle {
   updateLiveCook(json: string): void;
   stopLiveCook(): void;
   setKeepScreenOn(enabled: boolean): void;
+  setScreenSecure(enabled: boolean): void;
   requestBatteryOptimizationExemption(): void;
   triggerCookAlarm(title: string, message: string): void;
   muteCookAlarm(): void;
@@ -120,6 +124,8 @@ interface RustRecipesNativeBle {
   promptBiometricLogin(): void;
   setBiometricToken(token: string, tokenId: string): boolean;
   getBiometricTokenId(): string;
+  shareText(title: string, text: string, url: string): void;
+  updateDynamicShortcuts(shortcutsJson: string): void;
   getBackgroundSyncIntervalHours(): number;
   setBackgroundSyncIntervalHours(hours: number): void;
   getLastBackgroundSyncAt(): number;
