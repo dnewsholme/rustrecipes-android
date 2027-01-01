@@ -132,6 +132,11 @@ class NativeBleBridge(
     private var lastStartC: Double = Double.NaN
     private var lastDesiredCookC: Double = Double.NaN
     private var lastSafeCookLabel: String = ""
+    private var lastProbeHighLowAlarming: Boolean = false
+    private var lastProbePredictionMode: Int = 0
+    internal var onAlarmSilencedFromDevice: () -> Unit = {
+        CookTrackingService.muteAlarmIfActive(context)
+    }
     internal val subscribedNotifications = LinkedHashSet<Pair<String, String>>()
     private val gattQueueLock = Any()
     private val gattOpQueue = ArrayDeque<Pair<String, () -> Boolean>>()
@@ -854,6 +859,8 @@ class NativeBleBridge(
         lastStartC = Double.NaN
         lastDesiredCookC = Double.NaN
         lastSafeCookLabel = ""
+        lastProbeHighLowAlarming = false
+        lastProbePredictionMode = 0
         subscribedNotifications.clear()
         cancelReconnect()
         closeGattOnly()
@@ -1207,13 +1214,40 @@ class NativeBleBridge(
         value: ByteArray,
         status: Int
     ) {
+        val charUuid = characteristic.uuid.toString()
         emit(JSONObject().apply {
             put("type", type)
             put("serviceUuid", characteristic.service.uuid.toString())
-            put("charUuid", characteristic.uuid.toString())
+            put("charUuid", charUuid)
             put("status", status)
             put("value", Base64.encodeToString(value, Base64.NO_WRAP))
         })
+        if (status == BluetoothGatt.GATT_SUCCESS && (type == "notification" || type == "read")) {
+            inspectIncomingAlarmSignals(charUuid, value)
+        }
+    }
+
+    private fun inspectIncomingAlarmSignals(charUuid: String, value: ByteArray) {
+        if (charUuid.equals(COMBUSTION_UART_TX_CHAR_UUID, ignoreCase = true) &&
+            CombustionAlarmSignalParser.containsSilenceAlarmsFrame(value)
+        ) {
+            emitDiag("info", "native-alarm-silenced", "SILENCE_ALARMS (0x0C) received from Display")
+            onAlarmSilencedFromDevice()
+            emitUiAction("displayAlarmSilenced")
+            return
+        }
+        val snap = CombustionAlarmSignalParser.extractProbeAlarmState(charUuid, value) ?: return
+        val highLowCleared = lastProbeHighLowAlarming && snap.anyHighLowAlarming == false
+        val predictionCleared = lastProbePredictionMode != 0 && snap.predictionMode == 0
+        if (snap.anyHighLowAlarming != null) {
+            lastProbeHighLowAlarming = snap.anyHighLowAlarming
+        }
+        lastProbePredictionMode = snap.predictionMode
+        if (highLowCleared || predictionCleared) {
+            emitDiag("info", "native-alarm-silenced", "Remote probe alarm/prediction cleared")
+            onAlarmSilencedFromDevice()
+            emitUiAction("displayAlarmSilenced")
+        }
     }
 
     private fun emitError(message: String) {
@@ -1240,6 +1274,7 @@ class NativeBleBridge(
     companion object {
         private val CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         internal const val COMBUSTION_PROBE_STATUS_CHAR_UUID = "00000101-caab-3792-3d44-97ae51c1407a"
+        internal const val COMBUSTION_UART_TX_CHAR_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
         private const val DIRECT_CONNECT_TIMEOUT_MS = 15_000L
         private const val AUTO_CONNECT_TIMEOUT_MS = 35_000L
         private const val STALE_WATCHDOG_INTERVAL_MS = 10_000L

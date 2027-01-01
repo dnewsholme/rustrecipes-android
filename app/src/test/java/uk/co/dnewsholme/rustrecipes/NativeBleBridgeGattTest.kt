@@ -396,4 +396,105 @@ class NativeBleBridgeGattTest {
         assertFalse(bridge.isGattConnected())
         org.junit.Assert.assertNull(bridge.gatt)
     }
+
+    @Test
+    fun incomingSilenceAlarmsAndClearedHighLowAlarm_triggerAlarmSilencedCallback() {
+        val uartSvcUuid = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
+        val uartTxUuid = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e")
+        val probeSvcUuid = UUID.fromString("00000100-caab-3792-3d44-97ae51c1407a")
+        val probeCharUuid = UUID.fromString("00000101-caab-3792-3d44-97ae51c1407a")
+
+        val mockGatt = mock(BluetoothGatt::class.java)
+        val mockUartSvc = mock(BluetoothGattService::class.java)
+        val mockUartTx = mock(BluetoothGattCharacteristic::class.java)
+        val mockProbeSvc = mock(BluetoothGattService::class.java)
+        val mockProbeChar = mock(BluetoothGattCharacteristic::class.java)
+
+        `when`(mockUartTx.uuid).thenReturn(uartTxUuid)
+        `when`(mockUartTx.service).thenReturn(mockUartSvc)
+        `when`(mockUartSvc.uuid).thenReturn(uartSvcUuid)
+        `when`(mockProbeChar.uuid).thenReturn(probeCharUuid)
+        `when`(mockProbeChar.service).thenReturn(mockProbeSvc)
+        `when`(mockProbeSvc.uuid).thenReturn(probeSvcUuid)
+
+        val mockWebView = mock(WebView::class.java)
+        val emittedScripts = mutableListOf<String>()
+        org.mockito.Mockito.doAnswer { inv ->
+            emittedScripts.add(inv.getArgument(0))
+            null
+        }.`when`(mockWebView).evaluateJavascript(any(), any())
+
+        val testBridge = NativeBleBridge(
+            context = context,
+            webView = mockWebView,
+            requestPermissions = {},
+            onChangeServerRequested = {},
+            onCheckUpdateRequested = {},
+            onKeepScreenOnChanged = {},
+            onBatteryExemptionRequested = {},
+            onVibrateRequested = {},
+            onVolumeNavChanged = {},
+            onPrintRequested = {},
+            onPrintHtmlRequested = { _, _ -> },
+            onSystemBarThemeChanged = { _, _ -> },
+            onCanUseBiometric = { true },
+            onIsBiometricLockEnabled = { false },
+            onSetBiometricLockEnabled = { true },
+            onHasSavedBiometricLogin = { false },
+            onPromptBiometricLogin = {},
+            onSetBiometricToken = { _, _ -> true },
+            onGetBiometricTokenId = { "" },
+            onCanScheduleExactAlarms = { true },
+            onRequestExactAlarmPermission = {},
+            onIsNativeVoiceAvailable = { false },
+            onStartVoiceCommands = { false },
+            onStopVoiceCommands = {},
+            onSpeakText = {},
+            onStopSpeaking = {},
+            onCanWriteNfc = { false },
+            onWriteNfcUri = { _, _ -> },
+            currentServerUrlProvider = { "https://recipes.example.com" }
+        )
+        testBridge.currentUrlProvider = { "https://recipes.example.com/combustion" }
+
+        var silencedCalls = 0
+        testBridge.onAlarmSilencedFromDevice = { silencedCalls++ }
+        testBridge.gatt = mockGatt
+
+        // 1. Valid MeatNet NodeSilenceAlarmsRequest (0x0C) on UART TX
+        val payload = ByteArray(16).apply { this[0] = 1 }
+        val body = ByteArray(6 + payload.size).apply {
+            this[0] = 0x0C
+            this[1] = 0x01
+            this[5] = payload.size.toByte()
+            System.arraycopy(payload, 0, this, 6, payload.size)
+        }
+        val crc = CombustionAlarmSignalParser.crc16Ccitt(body, 0, body.size)
+        val frame = ByteArray(4 + body.size).apply {
+            this[0] = 0xCA.toByte()
+            this[1] = 0xFE.toByte()
+            this[2] = (crc and 0xFF).toByte()
+            this[3] = ((crc ushr 8) and 0xFF).toByte()
+            System.arraycopy(body, 0, this, 4, body.size)
+        }
+
+        testBridge.gattCallback.onCharacteristicChanged(mockGatt, mockUartTx, frame)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        org.junit.Assert.assertEquals(1, silencedCalls)
+        org.junit.Assert.assertTrue(emittedScripts.any { it.contains("displayAlarmSilenced") })
+
+        // 2. Direct ProbeStatus high/low alarm transition: alarming=true -> alarming=false
+        val alarmOn = ByteArray(94).apply {
+            this[21] = 0x00
+            this[50] = 0x07 // set | tripped | alarming
+        }
+        val alarmOff = ByteArray(94).apply {
+            this[21] = 0x00
+            this[50] = 0x03 // set | tripped (silenced)
+        }
+        testBridge.gattCallback.onCharacteristicChanged(mockGatt, mockProbeChar, alarmOn)
+        org.junit.Assert.assertEquals(1, silencedCalls)
+        testBridge.gattCallback.onCharacteristicChanged(mockGatt, mockProbeChar, alarmOff)
+        org.junit.Assert.assertEquals(2, silencedCalls)
+    }
 }

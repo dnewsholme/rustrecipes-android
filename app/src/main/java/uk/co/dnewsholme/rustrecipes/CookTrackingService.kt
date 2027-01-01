@@ -31,6 +31,15 @@ class CookTrackingService : Service() {
     private val stopAlarmRunnable = Runnable { stopAlarmSound() }
     private var lastAlarmTitle: String = "Cook Alert"
     private var lastAlarmMessage: String = "Target temperature reached!"
+    private var hasLiveCookState: Boolean = false
+    private var lastTitle: String = "Live Combustion Cook"
+    private var lastCoreC: Double = Double.NaN
+    private var lastSurfaceC: Double = Double.NaN
+    private var lastAmbientC: Double = Double.NaN
+    private var lastTargetC: Double = Double.NaN
+    private var lastStartC: Double = Double.NaN
+    private var lastDesiredCookC: Double = Double.NaN
+    private var lastSafeCookLabel: String = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -38,6 +47,8 @@ class CookTrackingService : Service() {
     }
 
     override fun onDestroy() {
+        isAlarmActive = false
+        hasLiveCookState = false
         stopAlarmSound()
         super.onDestroy()
     }
@@ -45,23 +56,58 @@ class CookTrackingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                isAlarmActive = false
+                hasLiveCookState = false
+                stopAlarmSound()
+                getSystemService(NotificationManager::class.java).cancel(ALARM_NOTIFICATION_ID)
                 CookWidgetProvider.clear(this)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_MARK_PULLED -> {
+                isAlarmActive = false
+                stopAlarmSound()
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.cancel(ALARM_NOTIFICATION_ID)
+                if (hasLiveCookState) {
+                    val notification = buildNotification(
+                        title = lastTitle,
+                        coreC = lastCoreC,
+                        surfaceC = lastSurfaceC,
+                        ambientC = lastAmbientC,
+                        targetC = lastTargetC,
+                        startC = lastStartC,
+                        etaSeconds = -1,
+                        stage = "Resting",
+                        desiredCookC = lastDesiredCookC,
+                        safeCookLabel = lastSafeCookLabel
+                    )
+                    nm.notify(NOTIFICATION_ID, notification)
+                    CookWidgetProvider.update(
+                        context = this,
+                        title = lastTitle,
+                        coreC = lastCoreC,
+                        targetC = lastTargetC,
+                        etaSeconds = -1,
+                        stage = "Resting",
+                        desiredCookC = lastDesiredCookC,
+                        safeCookLabel = lastSafeCookLabel
+                    )
+                }
                 broadcastUiAction("markPulled")
                 return START_STICKY
             }
             ACTION_MUTE_ALARM, ACTION_ALARM_DISMISSED -> {
+                isAlarmActive = false
                 stopAlarmSound()
                 val nm = getSystemService(NotificationManager::class.java)
                 nm.cancel(ALARM_NOTIFICATION_ID)
-                broadcastUiAction("muteAlarm")
+                broadcastUiAction(intent.getStringExtra(EXTRA_UI_ACTION) ?: "muteAlarm")
                 return START_STICKY
             }
             ACTION_SNOOZE_ALARM -> {
+                isAlarmActive = false
                 stopAlarmSound()
                 val nm = getSystemService(NotificationManager::class.java)
                 nm.cancel(ALARM_NOTIFICATION_ID)
@@ -80,6 +126,7 @@ class CookTrackingService : Service() {
                 lastAlarmTitle = title
                 lastAlarmMessage = message
                 startLoopingAlarmSound()
+                isAlarmActive = true
                 postAlarmNotification(title, message)
                 return START_STICKY
             }
@@ -94,6 +141,15 @@ class CookTrackingService : Service() {
                 val stage = intent.getStringExtra(EXTRA_STAGE) ?: "Cooking"
                 val desiredCookC = intent.getDoubleExtra(EXTRA_DESIRED_COOK_C, Double.NaN)
                 val safeCookLabel = intent.getStringExtra(EXTRA_SAFECOOK_LABEL).orEmpty()
+                lastTitle = title
+                lastCoreC = coreC
+                lastSurfaceC = surfaceC
+                lastAmbientC = ambientC
+                lastTargetC = targetC
+                lastStartC = startC
+                lastDesiredCookC = desiredCookC
+                lastSafeCookLabel = safeCookLabel
+                hasLiveCookState = true
                 val notification = buildNotification(
                     title = title,
                     coreC = coreC,
@@ -205,6 +261,7 @@ class CookTrackingService : Service() {
     }
 
     private fun stopAlarmSound() {
+        isAlarmActive = false
         alarmHandler.removeCallbacks(stopAlarmRunnable)
         try {
             alarmRingtone?.stop()
@@ -313,6 +370,10 @@ class CookTrackingService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val isResting = stage.equals("Resting", ignoreCase = true)
+        val wearableExtender = Notification.WearableExtender()
+            .setContentIcon(R.drawable.ic_stat_probe)
+            .setHintHideIcon(false)
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_probe)
             .setColor("#F59E0B".toColorInt())
@@ -322,15 +383,13 @@ class CookTrackingService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_PROGRESS)
-            .addAction(Notification.Action.Builder(null, "Mark Pulled", markPulledIntent).build())
-            .addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
-            .extend(
-                Notification.WearableExtender()
-                    .setContentIcon(R.drawable.ic_stat_probe)
-                    .setHintHideIcon(false)
-                    .addAction(Notification.Action.Builder(null, "Mark Pulled", markPulledIntent).build())
-                    .addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
-            )
+        if (!isResting) {
+            builder.addAction(Notification.Action.Builder(null, "Mark Pulled", markPulledIntent).build())
+            wearableExtender.addAction(Notification.Action.Builder(null, "Mark Pulled", markPulledIntent).build())
+        }
+        builder.addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
+        wearableExtender.addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
+        builder.extend(wearableExtender)
 
         if (etaSeconds > 0) {
             builder.setWhen(System.currentTimeMillis() + etaSeconds * 1000L)
@@ -360,6 +419,9 @@ class CookTrackingService : Service() {
     }
 
     companion object {
+        @Volatile
+        var isAlarmActive: Boolean = false
+
         private const val CHANNEL_ID = "rustrecipes_live_cook"
         private const val ALARM_CHANNEL_ID = "rustrecipes_cook_alarm"
         private const val NOTIFICATION_ID = 4201
@@ -434,9 +496,27 @@ class CookTrackingService : Service() {
         }
 
         fun muteAlarm(context: Context) {
-            context.startService(Intent(context, CookTrackingService::class.java).apply {
-                action = ACTION_MUTE_ALARM
-            })
+            try {
+                context.startService(Intent(context, CookTrackingService::class.java).apply {
+                    action = ACTION_MUTE_ALARM
+                })
+            } catch (_: Exception) {
+                isAlarmActive = false
+            }
+        }
+
+        fun muteAlarmIfActive(context: Context, uiAction: String = "displayAlarmSilenced"): Boolean {
+            if (!isAlarmActive) return false
+            return try {
+                context.startService(Intent(context, CookTrackingService::class.java).apply {
+                    action = ACTION_MUTE_ALARM
+                    putExtra(EXTRA_UI_ACTION, uiAction)
+                })
+                true
+            } catch (_: Exception) {
+                isAlarmActive = false
+                false
+            }
         }
 
         fun stop(context: Context) {
