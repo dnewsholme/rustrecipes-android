@@ -358,4 +358,42 @@ class NativeBleBridgeGattTest {
         bridge.disconnect()
         assertFalse(bridge.reconnect())
     }
+
+    @Test
+    fun staleWatchdog_skipsReadOnNotifyOnlyUartTxButReconnectsAt30s() {
+        var now = 200_000L
+        bridge.clockMs = { now }
+
+        val uartSvcUuid = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
+        val uartTxUuid = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e")
+        val mockGatt = mock(BluetoothGatt::class.java)
+        val mockDevice = mock(BluetoothDevice::class.java)
+        val mockSvc = mock(BluetoothGattService::class.java)
+        val mockChar = mock(BluetoothGattCharacteristic::class.java)
+
+        `when`(mockGatt.device).thenReturn(mockDevice)
+        `when`(mockDevice.address).thenReturn("AA:BB:CC:DD:EE:05")
+        `when`(mockGatt.getService(uartSvcUuid)).thenReturn(mockSvc)
+        `when`(mockSvc.getCharacteristic(uartTxUuid)).thenReturn(mockChar)
+        `when`(mockChar.properties).thenReturn(BluetoothGattCharacteristic.PROPERTY_NOTIFY)
+
+        bridge.gatt = mockGatt
+        bridge.isGattConnected = true
+        bridge.lastAddress = "AA:BB:CC:DD:EE:05"
+        bridge.manualDisconnect = false
+        bridge.lastPacketAtMs = now
+        bridge.subscribedNotifications.add(uartSvcUuid.toString() to uartTxUuid.toString())
+
+        // After 15s, notify-only MeatNet UART TX must NOT be read
+        now += 15_000L
+        bridge.checkStaleConnectionNow()
+        verify(mockGatt, org.mockito.Mockito.never()).readCharacteristic(mockChar)
+        assertTrue(bridge.isGattConnected())
+
+        // After 35s, stalled MeatNet link still triggers reconnect
+        now += 20_000L
+        bridge.checkStaleConnectionNow()
+        assertFalse(bridge.isGattConnected())
+        org.junit.Assert.assertNull(bridge.gatt)
+    }
 }

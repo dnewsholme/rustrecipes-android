@@ -767,6 +767,9 @@ class NativeBleBridge(
                 it.second.equals(COMBUSTION_PROBE_STATUS_CHAR_UUID, ignoreCase = true)
             } ?: subscribedNotifications.firstOrNull() ?: return
             val ch = findCharacteristic(target.first, target.second) ?: return
+            val isReadable = (ch.properties and BluetoothGattCharacteristic.PROPERTY_READ) != 0 ||
+                target.second.equals(COMBUSTION_PROBE_STATUS_CHAR_UUID, ignoreCase = true)
+            if (!isReadable) return
             enqueueGattOp("stale-read:${target.second}") {
                 val curGatt = gatt ?: return@enqueueGattOp false
                 try {
