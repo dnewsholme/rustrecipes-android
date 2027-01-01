@@ -39,4 +39,25 @@ class CookWidgetProviderTest {
         assertEquals("RustRecipes", prefs.getString("title", null))
         assertEquals("No active cook", prefs.getString("body", null))
     }
+
+    @Test
+    fun update_includesDesiredCookAndSafeCookLabel() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val prefs = context.getSharedPreferences("cook_widget_prefs", Context.MODE_PRIVATE)
+
+        CookWidgetProvider.update(
+            context = context,
+            title = "Lamb Roast",
+            coreC = 42.5,
+            targetC = 51.0,
+            etaSeconds = 900,
+            stage = "Cooking",
+            desiredCookC = 60.0,
+            safeCookLabel = "Lamb Cuts"
+        )
+        assertEquals("Lamb Roast", prefs.getString("title", null))
+        val body = prefs.getString("body", "").orEmpty()
+        assertTrue(body.contains("51°C/60°C"))
+        assertTrue(body.contains("Lamb Cuts"))
+    }
 }

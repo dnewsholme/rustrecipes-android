@@ -78,4 +78,19 @@ class CookNotificationFormatterTest {
         val done = CookNotificationFormatter.computeSegments(63.0, 20.0, 60.0, "Safe")
         assertEquals(100, done.totalProgress)
     }
+
+    @Test
+    fun formatDetailText_includesDesiredCookAndSafeCookLabel() {
+        val text = CookNotificationFormatter.formatDetailText(
+            coreC = 42.5,
+            surfaceC = Double.NaN,
+            ambientC = Double.NaN,
+            targetC = 51.0,
+            etaSeconds = -1,
+            stage = "Cooking",
+            desiredCookC = 60.0,
+            safeCookLabel = "Lamb Cuts"
+        )
+        assertEquals("Cooking · Core 42.5°C → Pull 51°C (Cook 60°C) · SafeCook: Lamb Cuts", text)
+    }
 }

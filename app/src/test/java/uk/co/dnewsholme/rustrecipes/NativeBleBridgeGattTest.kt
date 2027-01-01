@@ -211,4 +211,53 @@ class NativeBleBridgeGattTest {
         org.junit.Assert.assertEquals(Triple("Recipe", "Check it out", "https://recipes.example.com/r/1"), shared)
         org.junit.Assert.assertEquals("""[{"id":"r1","title":"Pie","path":"/recipe/pie"}]""", shortcutsJson)
     }
+
+    @Test
+    fun gattQueue_serializesConsecutiveUartWritesUntilCallbackAndClearsOnDisconnect() {
+        val mockGatt = mock(BluetoothGatt::class.java)
+        val mockSvc = mock(BluetoothGattService::class.java)
+        val mockChar = mock(BluetoothGattCharacteristic::class.java)
+
+        `when`(mockGatt.getService(svcUuid)).thenReturn(mockSvc)
+        `when`(mockSvc.getCharacteristic(charUuid)).thenReturn(mockChar)
+        `when`(mockChar.service).thenReturn(mockSvc)
+        `when`(mockChar.uuid).thenReturn(charUuid)
+        `when`(mockSvc.uuid).thenReturn(svcUuid)
+        `when`(mockGatt.writeCharacteristic(any(BluetoothGattCharacteristic::class.java), any(ByteArray::class.java), anyInt()))
+            .thenReturn(BluetoothStatusCodes.SUCCESS)
+
+        bridge.gatt = mockGatt
+
+        val frame1 = Base64.encodeToString(byteArrayOf(0x05, 0x01), Base64.NO_WRAP)
+        val frame2 = Base64.encodeToString(byteArrayOf(0x07, 0x02), Base64.NO_WRAP)
+        val frame3 = Base64.encodeToString(byteArrayOf(0x08, 0x03), Base64.NO_WRAP)
+
+        assertTrue(bridge.write(svcUuid.toString(), charUuid.toString(), frame1, withResponse = true))
+        assertTrue(bridge.write(svcUuid.toString(), charUuid.toString(), frame2, withResponse = true))
+
+        // Only the first write should hit BluetoothGatt until onCharacteristicWrite completes
+        verify(mockGatt, org.mockito.Mockito.times(1))
+            .writeCharacteristic(any(BluetoothGattCharacteristic::class.java), any(ByteArray::class.java), anyInt())
+
+        bridge.gattCallback.onCharacteristicWrite(mockGatt, mockChar, BluetoothGatt.GATT_SUCCESS)
+
+        // Now the queued second write should be dispatched
+        verify(mockGatt, org.mockito.Mockito.times(2))
+            .writeCharacteristic(any(BluetoothGattCharacteristic::class.java), any(ByteArray::class.java), anyInt())
+
+        // Queue a third write, then disconnect before callback — queue should clear cleanly
+        assertTrue(bridge.write(svcUuid.toString(), charUuid.toString(), frame3, withResponse = true))
+        bridge.disconnect()
+        bridge.gattCallback.onCharacteristicWrite(mockGatt, mockChar, BluetoothGatt.GATT_SUCCESS)
+        verify(mockGatt, org.mockito.Mockito.times(2))
+            .writeCharacteristic(any(BluetoothGattCharacteristic::class.java), any(ByteArray::class.java), anyInt())
+    }
+
+    @Test
+    fun updateLiveCook_acceptsDesiredCookCAndSafeCookLabel() {
+        bridge.updateLiveCook(
+            """{"title":"Lamb Roast","coreC":42.5,"targetC":51.0,"desiredCookC":60.0,"safeCookLabel":"Lamb Cuts","startC":18.0,"etaSeconds":900,"stage":"Cooking"}"""
+        )
+        bridge.stopLiveCook()
+    }
 }

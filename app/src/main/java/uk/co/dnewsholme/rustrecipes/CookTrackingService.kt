@@ -92,6 +92,8 @@ class CookTrackingService : Service() {
                 val startC = intent.getDoubleExtra(EXTRA_START_C, Double.NaN)
                 val etaSeconds = intent.getIntExtra(EXTRA_ETA_SECONDS, -1)
                 val stage = intent.getStringExtra(EXTRA_STAGE) ?: "Cooking"
+                val desiredCookC = intent.getDoubleExtra(EXTRA_DESIRED_COOK_C, Double.NaN)
+                val safeCookLabel = intent.getStringExtra(EXTRA_SAFECOOK_LABEL).orEmpty()
                 val notification = buildNotification(
                     title = title,
                     coreC = coreC,
@@ -100,7 +102,9 @@ class CookTrackingService : Service() {
                     targetC = targetC,
                     startC = startC,
                     etaSeconds = etaSeconds,
-                    stage = stage
+                    stage = stage,
+                    desiredCookC = desiredCookC,
+                    safeCookLabel = safeCookLabel
                 )
                 CookWidgetProvider.update(
                     context = this,
@@ -108,7 +112,9 @@ class CookTrackingService : Service() {
                     coreC = coreC,
                     targetC = targetC,
                     etaSeconds = etaSeconds,
-                    stage = stage
+                    stage = stage,
+                    desiredCookC = desiredCookC,
+                    safeCookLabel = safeCookLabel
                 )
                 if (intent.action == ACTION_START) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -267,7 +273,9 @@ class CookTrackingService : Service() {
         targetC: Double,
         startC: Double,
         etaSeconds: Int,
-        stage: String
+        stage: String,
+        desiredCookC: Double = Double.NaN,
+        safeCookLabel: String = ""
     ): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
@@ -286,7 +294,9 @@ class CookTrackingService : Service() {
             ambientC = ambientC,
             targetC = targetC,
             etaSeconds = etaSeconds,
-            stage = stage
+            stage = stage,
+            desiredCookC = desiredCookC,
+            safeCookLabel = safeCookLabel
         )
         val segments = CookNotificationFormatter.computeSegments(coreC, startC, targetC, stage)
 
@@ -378,6 +388,8 @@ class CookTrackingService : Service() {
         internal const val EXTRA_START_C = "start_c"
         internal const val EXTRA_ETA_SECONDS = "eta_seconds"
         internal const val EXTRA_STAGE = "stage"
+        internal const val EXTRA_DESIRED_COOK_C = "desired_cook_c"
+        internal const val EXTRA_SAFECOOK_LABEL = "safecook_label"
 
         fun startOrUpdate(
             context: Context,
@@ -389,7 +401,9 @@ class CookTrackingService : Service() {
             targetC: Double,
             startC: Double,
             etaSeconds: Int,
-            stage: String
+            stage: String,
+            desiredCookC: Double = Double.NaN,
+            safeCookLabel: String = ""
         ) {
             val intent = Intent(context, CookTrackingService::class.java).apply {
                 action = if (isStart) ACTION_START else ACTION_UPDATE
@@ -401,6 +415,8 @@ class CookTrackingService : Service() {
                 putExtra(EXTRA_START_C, startC)
                 putExtra(EXTRA_ETA_SECONDS, etaSeconds)
                 putExtra(EXTRA_STAGE, stage)
+                putExtra(EXTRA_DESIRED_COOK_C, desiredCookC)
+                putExtra(EXTRA_SAFECOOK_LABEL, safeCookLabel)
             }
             if (isStart) {
                 ContextCompat.startForegroundService(context, intent)

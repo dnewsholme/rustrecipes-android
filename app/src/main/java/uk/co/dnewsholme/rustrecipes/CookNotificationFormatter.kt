@@ -55,10 +55,18 @@ object CookNotificationFormatter {
         ambientC: Double,
         targetC: Double,
         etaSeconds: Int,
-        stage: String
+        stage: String,
+        desiredCookC: Double = Double.NaN,
+        safeCookLabel: String = ""
     ): String {
         val coreStr = if (!coreC.isNaN()) String.format(java.util.Locale.US, "%.1f°C", coreC) else "—"
-        val targetStr = if (!targetC.isNaN()) String.format(java.util.Locale.US, "%.0f°C", targetC) else ""
+        val targetStr = when {
+            !targetC.isNaN() && !desiredCookC.isNaN() && kotlin.math.abs(desiredCookC - targetC) >= 0.5 ->
+                String.format(java.util.Locale.US, "Pull %.0f°C (Cook %.0f°C)", targetC, desiredCookC)
+            !targetC.isNaN() ->
+                String.format(java.util.Locale.US, "%.0f°C", targetC)
+            else -> ""
+        }
         val etaStr = formatEta(etaSeconds)
 
         val parts = mutableListOf<String>()
@@ -67,6 +75,7 @@ object CookNotificationFormatter {
         if (!surfaceC.isNaN()) parts.add(String.format(java.util.Locale.US, "Surf %.1f°C", surfaceC))
         if (!ambientC.isNaN()) parts.add(String.format(java.util.Locale.US, "Amb %.0f°C", ambientC))
         if (etaStr.isNotEmpty()) parts.add("ETA $etaStr")
+        if (safeCookLabel.isNotBlank()) parts.add("SafeCook: ${safeCookLabel.trim()}")
         return parts.joinToString(" · ")
     }
 }

@@ -35,10 +35,18 @@ class CookWidgetProvider : AppWidgetProvider() {
             coreC: Double,
             targetC: Double,
             etaSeconds: Int,
-            stage: String
+            stage: String,
+            desiredCookC: Double = Double.NaN,
+            safeCookLabel: String = ""
         ) {
             val coreText = if (!coreC.isNaN()) String.format(java.util.Locale.US, "%.1f°C", coreC) else "—"
-            val targetText = if (!targetC.isNaN()) String.format(java.util.Locale.US, " → %.0f°C", targetC) else ""
+            val targetText = when {
+                !targetC.isNaN() && !desiredCookC.isNaN() && kotlin.math.abs(desiredCookC - targetC) >= 0.5 ->
+                    String.format(java.util.Locale.US, " → %.0f°C/%.0f°C", targetC, desiredCookC)
+                !targetC.isNaN() ->
+                    String.format(java.util.Locale.US, " → %.0f°C", targetC)
+                else -> ""
+            }
             val eta = CookNotificationFormatter.formatEta(etaSeconds)
             val body = buildString {
                 append(stage.ifBlank { "Cooking" })
@@ -46,6 +54,7 @@ class CookWidgetProvider : AppWidgetProvider() {
                 append(coreText)
                 append(targetText)
                 if (eta.isNotEmpty()) append(" · $eta")
+                if (safeCookLabel.isNotBlank()) append(" · ${safeCookLabel.trim()}")
             }
             saveAndPush(context, title, body)
         }

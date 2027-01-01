@@ -121,6 +121,83 @@ class NativeBleBridge(
     private var reconnectRunnable: Runnable? = null
     internal var lastLiveCookTitle: String = "Live Combustion Cook"
     internal val subscribedNotifications = LinkedHashSet<Pair<String, String>>()
+    private val gattQueueLock = Any()
+    private val gattOpQueue = ArrayDeque<Pair<String, () -> Boolean>>()
+    private var gattOpInFlight = false
+    private var gattOpWatchdog: Runnable? = null
+
+    private fun scheduleGattWatchdogLocked(label: String) {
+        gattOpWatchdog?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            synchronized(gattQueueLock) {
+                if (gattOpInFlight) {
+                    emitDiag("warn", "native-gatt-queue", "watchdog timeout for $label")
+                    gattOpInFlight = false
+                    drainNextGattOpLocked()
+                }
+            }
+        }
+        gattOpWatchdog = r
+        mainHandler.postDelayed(r, 5000L)
+    }
+
+    private fun enqueueGattOp(label: String, op: () -> Boolean): Boolean {
+        synchronized(gattQueueLock) {
+            if (gattOpInFlight) {
+                gattOpQueue.addLast(label to op)
+                return true
+            }
+            gattOpInFlight = true
+            val started = try {
+                op()
+            } catch (_: Exception) {
+                false
+            }
+            if (started) {
+                scheduleGattWatchdogLocked(label)
+                return true
+            }
+            gattOpInFlight = false
+            drainNextGattOpLocked()
+            return false
+        }
+    }
+
+    private fun completeGattOp() {
+        synchronized(gattQueueLock) {
+            gattOpWatchdog?.let { mainHandler.removeCallbacks(it) }
+            gattOpWatchdog = null
+            gattOpInFlight = false
+            drainNextGattOpLocked()
+        }
+    }
+
+    private fun drainNextGattOpLocked() {
+        while (gattOpQueue.isNotEmpty()) {
+            val (label, nextOp) = gattOpQueue.removeFirst()
+            gattOpInFlight = true
+            val started = try {
+                nextOp()
+            } catch (_: Exception) {
+                false
+            }
+            if (started) {
+                scheduleGattWatchdogLocked(label)
+                break
+            }
+            emitDiag("warn", "native-gatt-queue", "queued $label failed")
+            gattOpInFlight = false
+        }
+    }
+
+    private fun resetGattQueue() {
+        synchronized(gattQueueLock) {
+            gattOpWatchdog?.let { mainHandler.removeCallbacks(it) }
+            gattOpWatchdog = null
+            gattOpQueue.clear()
+            gattOpInFlight = false
+        }
+    }
 
     @JavascriptInterface
     fun isAvailable(): Boolean = adapter != null
@@ -597,6 +674,7 @@ class NativeBleBridge(
     }
 
     private fun closeGattOnly() {
+        resetGattQueue()
         try {
             gatt?.disconnect()
             gatt?.close()
@@ -609,18 +687,22 @@ class NativeBleBridge(
     @JavascriptInterface
     fun read(serviceUuid: String, charUuid: String): Boolean {
         if (!requireTrustedOrigin()) return false
+        if (gatt == null) return false
         val ch = findCharacteristic(serviceUuid, charUuid) ?: return false
-        return try {
-            gatt?.readCharacteristic(ch) ?: false
-        } catch (_: SecurityException) {
-            false
+        return enqueueGattOp("read:$charUuid") {
+            val curGatt = gatt ?: return@enqueueGattOp false
+            try {
+                curGatt.readCharacteristic(ch)
+            } catch (_: SecurityException) {
+                false
+            }
         }
     }
 
     @JavascriptInterface
     fun write(serviceUuid: String, charUuid: String, base64Data: String, withResponse: Boolean): Boolean {
         if (!requireTrustedOrigin()) return false
-        val g = gatt ?: return false
+        if (gatt == null) return false
         val ch = findCharacteristic(serviceUuid, charUuid) ?: return false
         val bytes = try {
             Base64.decode(base64Data, Base64.DEFAULT)
@@ -632,19 +714,22 @@ class NativeBleBridge(
         } else {
             BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         }
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeCharacteristic(ch, bytes, writeType) == android.bluetooth.BluetoothStatusCodes.SUCCESS
-            } else {
-                @Suppress("DEPRECATION")
-                ch.writeType = writeType
-                @Suppress("DEPRECATION")
-                ch.value = bytes
-                @Suppress("DEPRECATION")
-                g.writeCharacteristic(ch)
+        return enqueueGattOp("write:$charUuid") {
+            val curGatt = gatt ?: return@enqueueGattOp false
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    curGatt.writeCharacteristic(ch, bytes, writeType) == android.bluetooth.BluetoothStatusCodes.SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    ch.writeType = writeType
+                    @Suppress("DEPRECATION")
+                    ch.value = bytes
+                    @Suppress("DEPRECATION")
+                    curGatt.writeCharacteristic(ch)
+                }
+            } catch (_: SecurityException) {
+                false
             }
-        } catch (_: SecurityException) {
-            false
         }
     }
 
@@ -662,13 +747,20 @@ class NativeBleBridge(
             subscribedNotifications.add(serviceUuid to charUuid)
             val cccd = ch.getDescriptor(CCCD_UUID) ?: return true
             val enable = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeDescriptor(cccd, enable) == android.bluetooth.BluetoothStatusCodes.SUCCESS
-            } else {
-                @Suppress("DEPRECATION")
-                cccd.value = enable
-                @Suppress("DEPRECATION")
-                g.writeDescriptor(cccd)
+            enqueueGattOp("notify:$charUuid") {
+                val curGatt = gatt ?: return@enqueueGattOp false
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        curGatt.writeDescriptor(cccd, enable) == android.bluetooth.BluetoothStatusCodes.SUCCESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        cccd.value = enable
+                        @Suppress("DEPRECATION")
+                        curGatt.writeDescriptor(cccd)
+                    }
+                } catch (_: SecurityException) {
+                    false
+                }
             }
         } catch (_: SecurityException) {
             false
@@ -707,7 +799,9 @@ class NativeBleBridge(
                 targetC = if (obj.has("targetC") && !obj.isNull("targetC")) obj.optDouble("targetC") else Double.NaN,
                 startC = if (obj.has("startC") && !obj.isNull("startC")) obj.optDouble("startC") else Double.NaN,
                 etaSeconds = obj.optInt("etaSeconds", -1),
-                stage = obj.optString("stage", "Cooking")
+                stage = obj.optString("stage", "Cooking"),
+                desiredCookC = if (obj.has("desiredCookC") && !obj.isNull("desiredCookC")) obj.optDouble("desiredCookC") else Double.NaN,
+                safeCookLabel = obj.optString("safeCookLabel", "").trim()
             )
         } catch (e: Exception) {
             emitError("Live cook notification update failed: ${e.message}")
@@ -747,6 +841,7 @@ class NativeBleBridge(
                 })
                 g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                resetGattQueue()
                 val addr = lastAddress
                 val decision = BleReconnectPolicy.nextDecision(
                     attempt = reconnectAttempts + 1,
@@ -843,6 +938,7 @@ class NativeBleBridge(
             status: Int
         ) {
             emitCharacteristicEvent("read", characteristic, value, status)
+            completeGattOp()
         }
 
         @Deprecated("Deprecated in API 33")
@@ -853,6 +949,7 @@ class NativeBleBridge(
         ) {
             @Suppress("DEPRECATION")
             emitCharacteristicEvent("read", characteristic, characteristic.value ?: ByteArray(0), status)
+            completeGattOp()
         }
 
         override fun onCharacteristicChanged(
@@ -884,6 +981,7 @@ class NativeBleBridge(
                 put("charUuid", characteristic.uuid.toString())
                 put("status", status)
             })
+            completeGattOp()
         }
 
         override fun onDescriptorWrite(
@@ -897,6 +995,7 @@ class NativeBleBridge(
                 put("charUuid", descriptor.characteristic.uuid.toString())
                 put("status", status)
             })
+            completeGattOp()
         }
     }
 
