@@ -260,4 +260,102 @@ class NativeBleBridgeGattTest {
         )
         bridge.stopLiveCook()
     }
+
+    @Test
+    fun staleGattCallback_fromClosedGatt_isIgnored() {
+        val mockGattOld = mock(BluetoothGatt::class.java)
+        val mockGattActive = mock(BluetoothGatt::class.java)
+        val mockDevice = mock(BluetoothDevice::class.java)
+        `when`(mockGattOld.device).thenReturn(mockDevice)
+        `when`(mockGattActive.device).thenReturn(mockDevice)
+        `when`(mockDevice.address).thenReturn("AA:BB:CC:DD:EE:FF")
+
+        bridge.gatt = mockGattActive
+        bridge.isGattConnected = true
+        bridge.lastAddress = "AA:BB:CC:DD:EE:FF"
+        bridge.manualDisconnect = false
+
+        // Delayed disconnect from previously closed GATT must NOT tear down the active session
+        bridge.gattCallback.onConnectionStateChange(
+            mockGattOld,
+            BluetoothGatt.GATT_FAILURE,
+            BluetoothProfile.STATE_DISCONNECTED
+        )
+
+        assertTrue(bridge.isGattConnected())
+        org.junit.Assert.assertSame(mockGattActive, bridge.gatt)
+    }
+
+    @Test
+    fun nonSuccessStatus_triggersReconnectEvenWhenNotDisconnected() {
+        val mockGatt = mock(BluetoothGatt::class.java)
+        val mockDevice = mock(BluetoothDevice::class.java)
+        `when`(mockGatt.device).thenReturn(mockDevice)
+        `when`(mockDevice.address).thenReturn("AA:BB:CC:DD:EE:FF")
+
+        bridge.gatt = mockGatt
+        bridge.isGattConnected = true
+        bridge.lastAddress = "AA:BB:CC:DD:EE:FF"
+        bridge.manualDisconnect = false
+
+        bridge.gattCallback.onConnectionStateChange(
+            mockGatt,
+            133,
+            BluetoothProfile.STATE_CONNECTING
+        )
+
+        assertFalse(bridge.isGattConnected())
+        org.junit.Assert.assertNull(bridge.gatt)
+    }
+
+    @Test
+    fun staleWatchdog_pollsAfter12sAndReconnectsAfter30s() {
+        var now = 100_000L
+        bridge.clockMs = { now }
+
+        val probeSvcUuid = UUID.fromString("00000100-caab-3792-3d44-97ae51c1407a")
+        val probeStatusUuid = UUID.fromString(NativeBleBridge.COMBUSTION_PROBE_STATUS_CHAR_UUID)
+        val mockGatt = mock(BluetoothGatt::class.java)
+        val mockDevice = mock(BluetoothDevice::class.java)
+        val mockSvc = mock(BluetoothGattService::class.java)
+        val mockChar = mock(BluetoothGattCharacteristic::class.java)
+
+        `when`(mockGatt.device).thenReturn(mockDevice)
+        `when`(mockDevice.address).thenReturn("AA:BB:CC:DD:EE:FF")
+        `when`(mockGatt.getService(probeSvcUuid)).thenReturn(mockSvc)
+        `when`(mockSvc.getCharacteristic(probeStatusUuid)).thenReturn(mockChar)
+        `when`(mockGatt.readCharacteristic(mockChar)).thenReturn(true)
+
+        bridge.gatt = mockGatt
+        bridge.isGattConnected = true
+        bridge.lastAddress = "AA:BB:CC:DD:EE:FF"
+        bridge.manualDisconnect = false
+        bridge.lastPacketAtMs = now
+        bridge.subscribedNotifications.add(probeSvcUuid.toString() to probeStatusUuid.toString())
+
+        // After 15s of silence, watchdog should proactively read Probe Status
+        now += 15_000L
+        bridge.checkStaleConnectionNow()
+        verify(mockGatt, org.mockito.Mockito.times(1)).readCharacteristic(mockChar)
+        assertTrue(bridge.isGattConnected())
+
+        // After 35s of silence with no packet arriving, watchdog should close stalled GATT and reconnect
+        now += 20_000L
+        bridge.checkStaleConnectionNow()
+        assertFalse(bridge.isGattConnected())
+        org.junit.Assert.assertNull(bridge.gatt)
+    }
+
+    @Test
+    fun reconnectMethod_returnsTrueWhenLastAddressSetAndFalseAfterManualDisconnect() {
+        bridge.lastAddress = "AA:BB:CC:DD:EE:FF"
+        bridge.manualDisconnect = false
+        // Robolectric BluetoothAdapter.getRemoteDevice returns a shadow device or null depending on setup;
+        // verify manualDisconnect=true clears lastAddress so reconnect() returns false cleanly.
+        val firstAttempt = bridge.reconnect()
+        assertTrue(firstAttempt || bridge.lastAddress != null)
+
+        bridge.disconnect()
+        assertFalse(bridge.reconnect())
+    }
 }

@@ -119,7 +119,19 @@ class NativeBleBridge(
     internal var manualDisconnect = false
     private var reconnectAttempts = 0
     private var reconnectRunnable: Runnable? = null
+    private var connectTimeoutRunnable: Runnable? = null
+    private var staleCheckRunnable: Runnable? = null
+    internal var clockMs: () -> Long = { System.currentTimeMillis() }
+    internal var lastPacketAtMs: Long = 0L
+    internal var isGattConnected: Boolean = false
     internal var lastLiveCookTitle: String = "Live Combustion Cook"
+    private var lastCoreC: Double = Double.NaN
+    private var lastSurfaceC: Double = Double.NaN
+    private var lastAmbientC: Double = Double.NaN
+    private var lastTargetC: Double = Double.NaN
+    private var lastStartC: Double = Double.NaN
+    private var lastDesiredCookC: Double = Double.NaN
+    private var lastSafeCookLabel: String = ""
     internal val subscribedNotifications = LinkedHashSet<Pair<String, String>>()
     private val gattQueueLock = Any()
     private val gattOpQueue = ArrayDeque<Pair<String, () -> Boolean>>()
@@ -627,12 +639,34 @@ class NativeBleBridge(
     }
 
     @JavascriptInterface
+    fun isGattConnected(): Boolean {
+        if (!requireTrustedOrigin()) return false
+        return isGattConnected && gatt != null
+    }
+
+    @JavascriptInterface
+    fun reconnect(): Boolean {
+        if (!requireTrustedOrigin()) return false
+        val addr = lastAddress ?: return false
+        manualDisconnect = false
+        reconnectAttempts = 0
+        cancelReconnect()
+        emitDiag("info", "native-gatt-reconnect", "explicit reconnect requested for $addr")
+        return initiateGattConnect(addr, useAutoConnect = false)
+    }
+
+    @JavascriptInterface
     fun connect(deviceAddress: String) {
         if (!requireTrustedOrigin()) return
-        val device = try {
+        if (adapter == null) {
+            emitError("Bluetooth adapter unavailable")
+            return
+        }
+        try {
             adapter?.getRemoteDevice(deviceAddress)
         } catch (_: IllegalArgumentException) {
-            null
+            emitError("Invalid BLE address: $deviceAddress")
+            return
         } ?: run {
             emitError("Invalid BLE address: $deviceAddress")
             return
@@ -642,14 +676,160 @@ class NativeBleBridge(
         reconnectAttempts = 0
         lastAddress = deviceAddress
         cancelReconnect()
+        initiateGattConnect(deviceAddress, useAutoConnect = false)
+    }
+
+    private fun initiateGattConnect(deviceAddress: String, useAutoConnect: Boolean): Boolean {
+        val device = try {
+            adapter?.getRemoteDevice(deviceAddress)
+        } catch (_: IllegalArgumentException) {
+            null
+        } ?: run {
+            emitError("Invalid BLE address: $deviceAddress")
+            return false
+        }
+
         closeGattOnly()
-        try {
-            emitDiag("info", "native-gatt-connect", "connecting to $deviceAddress")
-            gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        return try {
+            emitDiag(
+                "info",
+                "native-gatt-connect",
+                "connecting to $deviceAddress (autoConnect=$useAutoConnect)"
+            )
+            gatt = device.connectGatt(context, useAutoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            if (gatt == null) {
+                emitDiag("warn", "native-gatt-connect", "connectGatt returned null for $deviceAddress")
+                scheduleReconnect(deviceAddress, status = -1)
+                false
+            } else {
+                scheduleConnectTimeout(deviceAddress, if (useAutoConnect) AUTO_CONNECT_TIMEOUT_MS else DIRECT_CONNECT_TIMEOUT_MS)
+                true
+            }
         } catch (e: SecurityException) {
             emitDiag("error", "native-gatt-connect", "missing BLUETOOTH_CONNECT permission")
             emitError("Bluetooth connect permission required")
             mainHandler.post { requestPermissions() }
+            false
+        }
+    }
+
+    private fun scheduleConnectTimeout(deviceAddress: String, timeoutMs: Long) {
+        cancelConnectTimeout()
+        val task = Runnable {
+            if (!isGattConnected && !manualDisconnect && lastAddress == deviceAddress) {
+                emitDiag("warn", "native-gatt-connect-timeout", "connect timed out after ${timeoutMs}ms for $deviceAddress")
+                closeGattOnly()
+                scheduleReconnect(deviceAddress, status = -1)
+            }
+        }
+        connectTimeoutRunnable = task
+        mainHandler.postDelayed(task, timeoutMs)
+    }
+
+    private fun cancelConnectTimeout() {
+        connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        connectTimeoutRunnable = null
+    }
+
+    private fun startStaleWatchdog() {
+        stopStaleWatchdog()
+        val task = object : Runnable {
+            override fun run() {
+                if (!isGattConnected || manualDisconnect || subscribedNotifications.isEmpty()) {
+                    staleCheckRunnable = null
+                    return
+                }
+                checkStaleConnectionNow()
+                if (isGattConnected && !manualDisconnect) {
+                    mainHandler.postDelayed(this, STALE_WATCHDOG_INTERVAL_MS)
+                }
+            }
+        }
+        staleCheckRunnable = task
+        mainHandler.postDelayed(task, STALE_WATCHDOG_INTERVAL_MS)
+    }
+
+    private fun stopStaleWatchdog() {
+        staleCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        staleCheckRunnable = null
+    }
+
+    internal fun checkStaleConnectionNow() {
+        if (!isGattConnected || manualDisconnect || lastPacketAtMs <= 0L) return
+        val addr = lastAddress ?: return
+        val silentMs = clockMs() - lastPacketAtMs
+        if (silentMs >= STALE_RECONNECT_MS) {
+            emitDiag("warn", "native-gatt-stale", "no data for ${silentMs}ms on $addr — forcing reconnect")
+            closeGattOnly()
+            scheduleReconnect(addr, status = -2)
+        } else if (silentMs >= STALE_POLL_MS) {
+            val target = subscribedNotifications.firstOrNull {
+                it.second.equals(COMBUSTION_PROBE_STATUS_CHAR_UUID, ignoreCase = true)
+            } ?: subscribedNotifications.firstOrNull() ?: return
+            val ch = findCharacteristic(target.first, target.second) ?: return
+            enqueueGattOp("stale-read:${target.second}") {
+                val curGatt = gatt ?: return@enqueueGattOp false
+                try {
+                    curGatt.readCharacteristic(ch)
+                } catch (_: SecurityException) {
+                    false
+                }
+            }
+        }
+    }
+
+    private fun scheduleReconnect(addr: String, status: Int) {
+        val decision = BleReconnectPolicy.nextDecision(
+            attempt = reconnectAttempts + 1,
+            manualDisconnect = manualDisconnect || addr.isBlank(),
+            liveCookActive = liveCookStarted
+        )
+        emitDiag("warn", "native-gatt-state", "disconnected $addr (status=$status, willReconnect=${decision.shouldRetry})")
+        emit(JSONObject().apply {
+            put("type", "disconnected")
+            put("deviceId", addr)
+            put("status", status)
+            put("willReconnect", decision.shouldRetry)
+            put("attempt", reconnectAttempts + 1)
+        })
+        if (decision.shouldRetry && addr.isNotBlank()) {
+            reconnectAttempts++
+            emitDiag(
+                "info",
+                "native-gatt-reconnect",
+                "attempt $reconnectAttempts in ${decision.delayMs}ms (autoConnect=${decision.useAutoConnect})"
+            )
+            emit(JSONObject().apply {
+                put("type", "reconnecting")
+                put("deviceId", addr)
+                put("attempt", reconnectAttempts)
+                put("delayMs", decision.delayMs)
+                put("autoConnect", decision.useAutoConnect)
+            })
+            if (liveCookStarted) {
+                CookTrackingService.startOrUpdate(
+                    context = context,
+                    isStart = false,
+                    title = lastLiveCookTitle,
+                    coreC = lastCoreC,
+                    surfaceC = lastSurfaceC,
+                    ambientC = lastAmbientC,
+                    targetC = lastTargetC,
+                    startC = lastStartC,
+                    etaSeconds = -1,
+                    stage = "Reconnecting…",
+                    desiredCookC = lastDesiredCookC,
+                    safeCookLabel = lastSafeCookLabel
+                )
+            }
+            cancelReconnect()
+            val task = Runnable {
+                if (!manualDisconnect && lastAddress == addr) {
+                    initiateGattConnect(addr, decision.useAutoConnect)
+                }
+            }
+            reconnectRunnable = task
+            mainHandler.postDelayed(task, decision.delayMs)
         }
     }
 
@@ -663,6 +843,14 @@ class NativeBleBridge(
         manualDisconnect = true
         lastAddress = null
         reconnectAttempts = 0
+        lastPacketAtMs = 0L
+        lastCoreC = Double.NaN
+        lastSurfaceC = Double.NaN
+        lastAmbientC = Double.NaN
+        lastTargetC = Double.NaN
+        lastStartC = Double.NaN
+        lastDesiredCookC = Double.NaN
+        lastSafeCookLabel = ""
         subscribedNotifications.clear()
         cancelReconnect()
         closeGattOnly()
@@ -674,13 +862,16 @@ class NativeBleBridge(
     }
 
     private fun closeGattOnly() {
+        isGattConnected = false
+        cancelConnectTimeout()
+        stopStaleWatchdog()
         resetGattQueue()
+        val oldGatt = gatt
+        gatt = null
         try {
-            gatt?.disconnect()
-            gatt?.close()
+            oldGatt?.disconnect()
+            oldGatt?.close()
         } catch (_: Exception) {
-        } finally {
-            gatt = null
         }
     }
 
@@ -789,19 +980,33 @@ class NativeBleBridge(
             liveCookStarted = true
             val title = obj.optString("title", "Live Combustion Cook")
             lastLiveCookTitle = title
+            val coreC = if (obj.has("coreC") && !obj.isNull("coreC")) obj.optDouble("coreC") else Double.NaN
+            val surfaceC = if (obj.has("surfaceC") && !obj.isNull("surfaceC")) obj.optDouble("surfaceC") else Double.NaN
+            val ambientC = if (obj.has("ambientC") && !obj.isNull("ambientC")) obj.optDouble("ambientC") else Double.NaN
+            val targetC = if (obj.has("targetC") && !obj.isNull("targetC")) obj.optDouble("targetC") else Double.NaN
+            val startC = if (obj.has("startC") && !obj.isNull("startC")) obj.optDouble("startC") else Double.NaN
+            val desiredCookC = if (obj.has("desiredCookC") && !obj.isNull("desiredCookC")) obj.optDouble("desiredCookC") else Double.NaN
+            val safeCookLabel = obj.optString("safeCookLabel", "").trim()
+            lastCoreC = coreC
+            lastSurfaceC = surfaceC
+            lastAmbientC = ambientC
+            lastTargetC = targetC
+            lastStartC = startC
+            lastDesiredCookC = desiredCookC
+            lastSafeCookLabel = safeCookLabel
             CookTrackingService.startOrUpdate(
                 context = context,
                 isStart = isStart,
                 title = title,
-                coreC = if (obj.has("coreC") && !obj.isNull("coreC")) obj.optDouble("coreC") else Double.NaN,
-                surfaceC = if (obj.has("surfaceC") && !obj.isNull("surfaceC")) obj.optDouble("surfaceC") else Double.NaN,
-                ambientC = if (obj.has("ambientC") && !obj.isNull("ambientC")) obj.optDouble("ambientC") else Double.NaN,
-                targetC = if (obj.has("targetC") && !obj.isNull("targetC")) obj.optDouble("targetC") else Double.NaN,
-                startC = if (obj.has("startC") && !obj.isNull("startC")) obj.optDouble("startC") else Double.NaN,
+                coreC = coreC,
+                surfaceC = surfaceC,
+                ambientC = ambientC,
+                targetC = targetC,
+                startC = startC,
                 etaSeconds = obj.optInt("etaSeconds", -1),
                 stage = obj.optString("stage", "Cooking"),
-                desiredCookC = if (obj.has("desiredCookC") && !obj.isNull("desiredCookC")) obj.optDouble("desiredCookC") else Double.NaN,
-                safeCookLabel = obj.optString("safeCookLabel", "").trim()
+                desiredCookC = desiredCookC,
+                safeCookLabel = safeCookLabel
             )
         } catch (e: Exception) {
             emitError("Live cook notification update failed: ${e.message}")
@@ -831,80 +1036,41 @@ class NativeBleBridge(
 
     internal val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (g !== gatt) return
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                isGattConnected = true
                 reconnectAttempts = 0
                 cancelReconnect()
+                cancelConnectTimeout()
                 emitDiag("info", "native-gatt-state", "connected ${g.device.address}")
                 emit(JSONObject().apply {
                     put("type", "connected")
                     put("deviceId", g.device.address)
                 })
                 g.discoverServices()
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                resetGattQueue()
-                val addr = lastAddress
-                val decision = BleReconnectPolicy.nextDecision(
-                    attempt = reconnectAttempts + 1,
-                    manualDisconnect = manualDisconnect || addr == null,
-                    liveCookActive = liveCookStarted
-                )
-                emitDiag("warn", "native-gatt-state", "disconnected ${g.device.address} (status=$status, willReconnect=${decision.shouldRetry})")
-                emit(JSONObject().apply {
-                    put("type", "disconnected")
-                    put("deviceId", g.device.address)
-                    put("status", status)
-                    put("willReconnect", decision.shouldRetry)
-                    put("attempt", reconnectAttempts + 1)
-                })
-                if (decision.shouldRetry && addr != null) {
-                    reconnectAttempts++
-                    emitDiag(
-                        "info",
-                        "native-gatt-reconnect",
-                        "attempt $reconnectAttempts in ${decision.delayMs}ms (autoConnect=${decision.useAutoConnect})"
-                    )
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
+                val addr = lastAddress ?: g.device.address
+                closeGattOnly()
+                if (lastAddress != null) {
+                    scheduleReconnect(addr, status)
+                } else {
+                    emitDiag("warn", "native-gatt-state", "disconnected $addr (status=$status, willReconnect=false)")
                     emit(JSONObject().apply {
-                        put("type", "reconnecting")
+                        put("type", "disconnected")
                         put("deviceId", addr)
-                        put("attempt", reconnectAttempts)
-                        put("delayMs", decision.delayMs)
-                        put("autoConnect", decision.useAutoConnect)
+                        put("status", status)
+                        put("willReconnect", false)
+                        put("attempt", reconnectAttempts + 1)
                     })
-                    if (liveCookStarted) {
-                        CookTrackingService.startOrUpdate(
-                            context = context,
-                            isStart = false,
-                            title = lastLiveCookTitle,
-                            coreC = Double.NaN,
-                            surfaceC = Double.NaN,
-                            ambientC = Double.NaN,
-                            targetC = Double.NaN,
-                            startC = Double.NaN,
-                            etaSeconds = -1,
-                            stage = "Reconnecting…"
-                        )
-                    }
-                    val task = Runnable {
-                        if (!manualDisconnect && lastAddress == addr) {
-                            try {
-                                closeGattOnly()
-                                val dev = adapter?.getRemoteDevice(addr)
-                                if (dev != null) {
-                                    gatt = dev.connectGatt(context, decision.useAutoConnect, this, BluetoothDevice.TRANSPORT_LE)
-                                }
-                            } catch (_: Exception) {
-                            }
-                        }
-                    }
-                    reconnectRunnable = task
-                    mainHandler.postDelayed(task, decision.delayMs)
                 }
             }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (g !== gatt) return
             val services = JSONArray()
             if (status == BluetoothGatt.GATT_SUCCESS) {
+                lastPacketAtMs = clockMs()
                 for (svc in g.services) {
                     val chars = JSONArray()
                     for (ch in svc.characteristics) {
@@ -916,12 +1082,31 @@ class NativeBleBridge(
                     })
                 }
                 // Re-subscribe any active notifications after an auto-reconnect (even if backgrounded)
-                for ((svcUuid, charUuid) in subscribedNotifications.toList()) {
+                val subs = subscribedNotifications.toList()
+                for ((svcUuid, charUuid) in subs) {
                     try {
                         startNotificationsInternal(svcUuid, charUuid)
                     } catch (_: Exception) {
                     }
                 }
+                // Immediately read Probe Status so fresh core temp & ETA arrive right after reconnect
+                val probeStatusSub = subs.firstOrNull {
+                    it.second.equals(COMBUSTION_PROBE_STATUS_CHAR_UUID, ignoreCase = true)
+                }
+                if (probeStatusSub != null) {
+                    val ch = findCharacteristic(probeStatusSub.first, probeStatusSub.second)
+                    if (ch != null) {
+                        enqueueGattOp("reconnect-read:${probeStatusSub.second}") {
+                            val curGatt = gatt ?: return@enqueueGattOp false
+                            try {
+                                curGatt.readCharacteristic(ch)
+                            } catch (_: SecurityException) {
+                                false
+                            }
+                        }
+                    }
+                }
+                startStaleWatchdog()
             }
             emitDiag("info", "native-services", "discovered ${services.length()} services (status=$status)")
             emit(JSONObject().apply {
@@ -937,6 +1122,10 @@ class NativeBleBridge(
             value: ByteArray,
             status: Int
         ) {
+            if (g !== gatt) return
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                lastPacketAtMs = clockMs()
+            }
             emitCharacteristicEvent("read", characteristic, value, status)
             completeGattOp()
         }
@@ -947,6 +1136,10 @@ class NativeBleBridge(
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
+            if (g !== gatt) return
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                lastPacketAtMs = clockMs()
+            }
             @Suppress("DEPRECATION")
             emitCharacteristicEvent("read", characteristic, characteristic.value ?: ByteArray(0), status)
             completeGattOp()
@@ -957,6 +1150,8 @@ class NativeBleBridge(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
+            if (g !== gatt) return
+            lastPacketAtMs = clockMs()
             emitCharacteristicEvent("notification", characteristic, value, BluetoothGatt.GATT_SUCCESS)
         }
 
@@ -965,6 +1160,8 @@ class NativeBleBridge(
             g: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic
         ) {
+            if (g !== gatt) return
+            lastPacketAtMs = clockMs()
             @Suppress("DEPRECATION")
             emitCharacteristicEvent("notification", characteristic, characteristic.value ?: ByteArray(0), BluetoothGatt.GATT_SUCCESS)
         }
@@ -974,6 +1171,7 @@ class NativeBleBridge(
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
+            if (g !== gatt) return
             emitDiag(if (status == BluetoothGatt.GATT_SUCCESS) "info" else "warn", "native-write", "${characteristic.uuid} status=$status")
             emit(JSONObject().apply {
                 put("type", "write")
@@ -989,6 +1187,7 @@ class NativeBleBridge(
             descriptor: BluetoothGattDescriptor,
             status: Int
         ) {
+            if (g !== gatt) return
             emit(JSONObject().apply {
                 put("type", "descriptorWrite")
                 put("serviceUuid", descriptor.characteristic.service.uuid.toString())
@@ -1037,5 +1236,11 @@ class NativeBleBridge(
 
     companion object {
         private val CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+        internal const val COMBUSTION_PROBE_STATUS_CHAR_UUID = "00000101-caab-3792-3d44-97ae51c1407a"
+        private const val DIRECT_CONNECT_TIMEOUT_MS = 15_000L
+        private const val AUTO_CONNECT_TIMEOUT_MS = 35_000L
+        private const val STALE_WATCHDOG_INTERVAL_MS = 10_000L
+        internal const val STALE_POLL_MS = 12_000L
+        internal const val STALE_RECONNECT_MS = 30_000L
     }
 }
