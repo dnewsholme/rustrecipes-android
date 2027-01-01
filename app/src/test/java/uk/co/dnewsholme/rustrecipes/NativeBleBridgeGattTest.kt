@@ -497,4 +497,114 @@ class NativeBleBridgeGattTest {
         testBridge.gattCallback.onCharacteristicChanged(mockGatt, mockProbeChar, alarmOff)
         org.junit.Assert.assertEquals(2, silencedCalls)
     }
+
+    @Test
+    fun finishReconnectScan_roamsToStrongestDeviceOrFallsBackWhenEmpty() {
+        val mockWebView = mock(WebView::class.java)
+        val emittedScripts = mutableListOf<String>()
+        org.mockito.Mockito.doAnswer { inv ->
+            emittedScripts.add(inv.getArgument(0))
+            null
+        }.`when`(mockWebView).evaluateJavascript(any(), any())
+
+        val testBridge = NativeBleBridge(
+            context = context,
+            webView = mockWebView,
+            requestPermissions = {},
+            onChangeServerRequested = {},
+            onCheckUpdateRequested = {},
+            onKeepScreenOnChanged = {},
+            onBatteryExemptionRequested = {},
+            onVibrateRequested = {},
+            onVolumeNavChanged = {},
+            onPrintRequested = {},
+            onPrintHtmlRequested = { _, _ -> },
+            onSystemBarThemeChanged = { _, _ -> },
+            onCanUseBiometric = { true },
+            onIsBiometricLockEnabled = { false },
+            onSetBiometricLockEnabled = { true },
+            onHasSavedBiometricLogin = { false },
+            onPromptBiometricLogin = {},
+            onSetBiometricToken = { _, _ -> true },
+            onGetBiometricTokenId = { "" },
+            onCanScheduleExactAlarms = { true },
+            onRequestExactAlarmPermission = {},
+            onIsNativeVoiceAvailable = { false },
+            onStartVoiceCommands = { false },
+            onStopVoiceCommands = {},
+            onSpeakText = {},
+            onStopSpeaking = {},
+            onCanWriteNfc = { false },
+            onWriteNfcUri = { _, _ -> },
+            currentServerUrlProvider = { "https://recipes.example.com" }
+        )
+        testBridge.currentUrlProvider = { "https://recipes.example.com/combustion" }
+        testBridge.lastAddress = "BB:BB:BB:BB:BB:01"
+        testBridge.manualDisconnect = false
+        testBridge.setTargetProbeSerial("1000A717")
+
+        fun mfgRepeater(): ByteArray = ByteArray(24).apply {
+            this[0] = CombustionCandidateSelector.PRODUCT_REPEATER.toByte()
+            this[1] = 0x17
+            this[2] = 0xA7.toByte()
+            this[3] = 0x00
+            this[4] = 0x10
+        }
+
+        // Empty scan falls back to previous address
+        testBridge.finishReconnectScan("BB:BB:BB:BB:BB:01", fallbackAutoConnect = false)
+        org.junit.Assert.assertEquals("BB:BB:BB:BB:BB:01", testBridge.lastAddress)
+
+        // Stronger Display heard during scan -> roams to CC:CC:CC:CC:CC:02
+        testBridge.recordReconnectCandidate("BB:BB:BB:BB:BB:01", "Kitchen Booster", -88, mfgRepeater())
+        testBridge.recordReconnectCandidate("CC:CC:CC:CC:CC:02", "Hall Display", -45, mfgRepeater())
+        testBridge.finishReconnectScan("BB:BB:BB:BB:BB:01", fallbackAutoConnect = false)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        org.junit.Assert.assertEquals("CC:CC:CC:CC:CC:02", testBridge.lastAddress)
+        org.junit.Assert.assertEquals("Hall Display", testBridge.lastDeviceName)
+        assertTrue(emittedScripts.any { it.contains("CC:CC:CC:CC:CC:02") && it.contains("\"roamed\":true") })
+    }
+
+    @Test
+    fun onServicesDiscovered_afterRoamingFromBoosterToProbe_subscribesAndReadsProbeStatus() {
+        val probeSvcUuid = UUID.fromString(NativeBleBridge.COMBUSTION_SERVICE_UUID)
+        val probeStatusUuid = UUID.fromString(NativeBleBridge.COMBUSTION_PROBE_STATUS_CHAR_UUID)
+        val uartSvcUuid = UUID.fromString(NativeBleBridge.COMBUSTION_UART_SERVICE_UUID)
+        val uartTxUuid = UUID.fromString(NativeBleBridge.COMBUSTION_UART_TX_CHAR_UUID)
+
+        val mockGatt = mock(BluetoothGatt::class.java)
+        val mockDevice = mock(BluetoothDevice::class.java)
+        val mockProbeSvc = mock(BluetoothGattService::class.java)
+        val mockProbeChar = mock(BluetoothGattCharacteristic::class.java)
+        val mockUartSvc = mock(BluetoothGattService::class.java)
+        val mockUartTx = mock(BluetoothGattCharacteristic::class.java)
+
+        `when`(mockGatt.device).thenReturn(mockDevice)
+        `when`(mockDevice.address).thenReturn("AA:AA:AA:AA:AA:02")
+        `when`(mockProbeSvc.uuid).thenReturn(probeSvcUuid)
+        `when`(mockProbeSvc.characteristics).thenReturn(listOf(mockProbeChar))
+        `when`(mockProbeChar.uuid).thenReturn(probeStatusUuid)
+        `when`(mockUartSvc.uuid).thenReturn(uartSvcUuid)
+        `when`(mockUartSvc.characteristics).thenReturn(listOf(mockUartTx))
+        `when`(mockUartTx.uuid).thenReturn(uartTxUuid)
+        `when`(mockGatt.services).thenReturn(listOf(mockProbeSvc, mockUartSvc))
+        `when`(mockGatt.getService(probeSvcUuid)).thenReturn(mockProbeSvc)
+        `when`(mockProbeSvc.getCharacteristic(probeStatusUuid)).thenReturn(mockProbeChar)
+        `when`(mockGatt.getService(uartSvcUuid)).thenReturn(mockUartSvc)
+        `when`(mockUartSvc.getCharacteristic(uartTxUuid)).thenReturn(mockUartTx)
+        `when`(mockGatt.setCharacteristicNotification(any(), org.mockito.ArgumentMatchers.eq(true))).thenReturn(true)
+        `when`(mockGatt.readCharacteristic(mockProbeChar)).thenReturn(true)
+
+        bridge.gatt = mockGatt
+        bridge.subscribedNotifications.clear()
+        // Previously connected to Booster (UART only)
+        bridge.subscribedNotifications.add(uartSvcUuid.toString() to uartTxUuid.toString())
+
+        bridge.gattCallback.onServicesDiscovered(mockGatt, BluetoothGatt.GATT_SUCCESS)
+
+        assertTrue(bridge.subscribedNotifications.contains(probeSvcUuid.toString() to probeStatusUuid.toString()))
+        assertTrue(bridge.subscribedNotifications.contains(uartSvcUuid.toString() to uartTxUuid.toString()))
+        verify(mockGatt, org.mockito.Mockito.times(1)).readCharacteristic(mockProbeChar)
+    }
 }

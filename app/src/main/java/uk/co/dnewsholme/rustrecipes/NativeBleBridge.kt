@@ -116,9 +116,14 @@ class NativeBleBridge(
     private var scanCallback: ScanCallback? = null
     private var liveCookStarted = false
     internal var lastAddress: String? = null
+    internal var lastDeviceName: String? = null
+    internal var targetProbeSerial: String? = null
     internal var manualDisconnect = false
     private var reconnectAttempts = 0
     private var reconnectRunnable: Runnable? = null
+    private var reconnectScanCallback: ScanCallback? = null
+    private var reconnectScanTimeoutRunnable: Runnable? = null
+    internal val reconnectCandidates = LinkedHashMap<String, CombustionCandidateSelector.Candidate>()
     private var connectTimeoutRunnable: Runnable? = null
     private var staleCheckRunnable: Runnable? = null
     internal var clockMs: () -> Long = { System.currentTimeMillis() }
@@ -650,14 +655,140 @@ class NativeBleBridge(
     }
 
     @JavascriptInterface
+    fun setTargetProbeSerial(serial: String?) {
+        if (!requireTrustedOrigin()) return
+        targetProbeSerial = serial?.trim()?.uppercase()?.ifBlank { null }
+    }
+
+    @JavascriptInterface
     fun reconnect(): Boolean {
         if (!requireTrustedOrigin()) return false
         val addr = lastAddress ?: return false
         manualDisconnect = false
         reconnectAttempts = 0
         cancelReconnect()
-        emitDiag("info", "native-gatt-reconnect", "explicit reconnect requested for $addr")
-        return initiateGattConnect(addr, useAutoConnect = false)
+        emitDiag("info", "native-gatt-reconnect", "explicit best-signal reconnect requested (prev=$addr)")
+        return startBestSignalReconnect(addr, fallbackAutoConnect = false)
+    }
+
+    internal fun recordReconnectCandidate(
+        address: String,
+        deviceName: String?,
+        rssi: Int,
+        mfgBytes: ByteArray
+    ) {
+        val parsed = CombustionCandidateSelector.parseManufacturerData(
+            address = address,
+            deviceName = deviceName,
+            rssi = rssi,
+            mfgBytes = mfgBytes
+        ) ?: return
+        val merged = CombustionCandidateSelector.mergeCandidate(reconnectCandidates[address], parsed)
+        reconnectCandidates[address] = merged
+    }
+
+    private fun stopReconnectScanInternal() {
+        reconnectScanTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectScanTimeoutRunnable = null
+        val cb = reconnectScanCallback
+        reconnectScanCallback = null
+        if (cb != null) {
+            try {
+                adapter?.bluetoothLeScanner?.stopScan(cb)
+            } catch (_: Exception) {
+            }
+        }
+        reconnectCandidates.clear()
+    }
+
+    private fun startBestSignalReconnect(fallbackAddress: String, fallbackAutoConnect: Boolean): Boolean {
+        stopReconnectScanInternal()
+        val scanner = adapter?.bluetoothLeScanner ?: run {
+            emitDiag("warn", "native-gatt-roam", "BLE scanner unavailable — falling back to $fallbackAddress")
+            return initiateGattConnect(fallbackAddress, fallbackAutoConnect)
+        }
+        val filters = listOf(
+            ScanFilter.Builder()
+                .setManufacturerData(CombustionCandidateSelector.COMBUSTION_COMPANY_ID, ByteArray(0))
+                .build()
+        )
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val mfgBytes = result.scanRecord?.getManufacturerSpecificData(
+                    CombustionCandidateSelector.COMBUSTION_COMPANY_ID
+                ) ?: return
+                recordReconnectCandidate(
+                    address = result.device.address,
+                    deviceName = result.device.name ?: result.scanRecord?.deviceName,
+                    rssi = result.rssi,
+                    mfgBytes = mfgBytes
+                )
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                emitDiag("warn", "native-gatt-roam-scan", "scan failed (code=$errorCode) — falling back to $fallbackAddress")
+                stopReconnectScanInternal()
+                if (!manualDisconnect) {
+                    initiateGattConnect(fallbackAddress, fallbackAutoConnect)
+                }
+            }
+        }
+        reconnectScanCallback = cb
+        return try {
+            emitDiag(
+                "info",
+                "native-gatt-roam-scan",
+                "scanning ${RECONNECT_SCAN_WINDOW_MS}ms for strongest Combustion/MeatNet device (prev=$fallbackAddress)"
+            )
+            scanner.startScan(filters, settings, cb)
+            val finishTask = Runnable {
+                finishReconnectScan(fallbackAddress, fallbackAutoConnect)
+            }
+            reconnectScanTimeoutRunnable = finishTask
+            mainHandler.postDelayed(finishTask, RECONNECT_SCAN_WINDOW_MS)
+            true
+        } catch (_: SecurityException) {
+            emitDiag("warn", "native-gatt-roam-scan", "missing scan permission — falling back to $fallbackAddress")
+            stopReconnectScanInternal()
+            initiateGattConnect(fallbackAddress, fallbackAutoConnect)
+        }
+    }
+
+    internal fun finishReconnectScan(fallbackAddress: String, fallbackAutoConnect: Boolean): Boolean {
+        val found = reconnectCandidates.values.toList()
+        stopReconnectScanInternal()
+        if (manualDisconnect) return false
+        val best = CombustionCandidateSelector.pickBest(found, targetProbeSerial)
+        if (best != null) {
+            val roamed = !best.address.equals(fallbackAddress, ignoreCase = true)
+            lastAddress = best.address
+            lastDeviceName = best.name
+            emitDiag(
+                "info",
+                "native-gatt-roam",
+                "selected ${best.name} (${best.address}, ${best.rssi} dBm, roamed=$roamed) from ${found.size} candidate(s)"
+            )
+            emit(JSONObject().apply {
+                put("type", "reconnecting")
+                put("deviceId", best.address)
+                put("name", best.name)
+                put("rssi", best.rssi)
+                put("roamed", roamed)
+                put("attempt", reconnectAttempts)
+                put("delayMs", 0)
+                put("autoConnect", false)
+            })
+            return initiateGattConnect(best.address, useAutoConnect = false)
+        }
+        emitDiag(
+            "info",
+            "native-gatt-roam",
+            "no Combustion devices heard in scan — falling back to $fallbackAddress (autoConnect=$fallbackAutoConnect)"
+        )
+        return initiateGattConnect(fallbackAddress, fallbackAutoConnect)
     }
 
     @JavascriptInterface
@@ -833,7 +964,7 @@ class NativeBleBridge(
             cancelReconnect()
             val task = Runnable {
                 if (!manualDisconnect && lastAddress == addr) {
-                    initiateGattConnect(addr, decision.useAutoConnect)
+                    startBestSignalReconnect(addr, decision.useAutoConnect)
                 }
             }
             reconnectRunnable = task
@@ -850,6 +981,8 @@ class NativeBleBridge(
     private fun disconnectInternal() {
         manualDisconnect = true
         lastAddress = null
+        lastDeviceName = null
+        targetProbeSerial = null
         reconnectAttempts = 0
         lastPacketAtMs = 0L
         lastCoreC = Double.NaN
@@ -869,6 +1002,7 @@ class NativeBleBridge(
     private fun cancelReconnect() {
         reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
         reconnectRunnable = null
+        stopReconnectScanInternal()
     }
 
     private fun closeGattOnly() {
@@ -1056,6 +1190,7 @@ class NativeBleBridge(
                 emit(JSONObject().apply {
                     put("type", "connected")
                     put("deviceId", g.device.address)
+                    put("name", lastDeviceName ?: g.device.name ?: JSONObject.NULL)
                 })
                 g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
@@ -1091,7 +1226,25 @@ class NativeBleBridge(
                         put("characteristics", chars)
                     })
                 }
-                // Re-subscribe any active notifications after an auto-reconnect (even if backgrounded)
+                // Re-subscribe characteristics appropriate for the *currently connected* device
+                // (handles roaming seamlessly between MeatNet Booster/Display and direct Probe).
+                val hadSubscriptions = liveCookStarted || subscribedNotifications.isNotEmpty()
+                val availableServices = g.services.map { it.uuid.toString().lowercase() }.toSet()
+                if (hadSubscriptions) {
+                    subscribedNotifications.removeAll { (svcUuid, _) ->
+                        svcUuid.lowercase() !in availableServices
+                    }
+                    if (COMBUSTION_SERVICE_UUID in availableServices &&
+                        findCharacteristic(COMBUSTION_SERVICE_UUID, COMBUSTION_PROBE_STATUS_CHAR_UUID) != null
+                    ) {
+                        subscribedNotifications.add(COMBUSTION_SERVICE_UUID to COMBUSTION_PROBE_STATUS_CHAR_UUID)
+                    }
+                    if (COMBUSTION_UART_SERVICE_UUID in availableServices &&
+                        findCharacteristic(COMBUSTION_UART_SERVICE_UUID, COMBUSTION_UART_TX_CHAR_UUID) != null
+                    ) {
+                        subscribedNotifications.add(COMBUSTION_UART_SERVICE_UUID to COMBUSTION_UART_TX_CHAR_UUID)
+                    }
+                }
                 val subs = subscribedNotifications.toList()
                 for ((svcUuid, charUuid) in subs) {
                     try {
@@ -1121,6 +1274,7 @@ class NativeBleBridge(
             emitDiag("info", "native-services", "discovered ${services.length()} services (status=$status)")
             emit(JSONObject().apply {
                 put("type", "servicesDiscovered")
+                put("deviceId", g.device.address)
                 put("status", status)
                 put("services", services)
             })
@@ -1273,8 +1427,11 @@ class NativeBleBridge(
 
     companion object {
         private val CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+        internal const val COMBUSTION_SERVICE_UUID = "00000100-caab-3792-3d44-97ae51c1407a"
         internal const val COMBUSTION_PROBE_STATUS_CHAR_UUID = "00000101-caab-3792-3d44-97ae51c1407a"
+        internal const val COMBUSTION_UART_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
         internal const val COMBUSTION_UART_TX_CHAR_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+        private const val RECONNECT_SCAN_WINDOW_MS = 2_000L
         private const val DIRECT_CONNECT_TIMEOUT_MS = 15_000L
         private const val AUTO_CONNECT_TIMEOUT_MS = 35_000L
         private const val STALE_WATCHDOG_INTERVAL_MS = 10_000L
